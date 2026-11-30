@@ -19,10 +19,15 @@
 #
 # LEAVE REALM_DEVICE ALONE for this job. It defaults to cpu, which passes no
 # gpu arguments to singularity at all, and that is the configuration the
-# 2026-11-24 run converged under. REALM_DEVICE=cuda binds the host driver for
-# a policy network that is 0.15 ms of a ~118 ms step, and the one run of it
-# (648949) came back 40-180x slow. See the warning further down for what is
-# and is not established about why.
+# 2026-11-24 run converged under. REALM_DEVICE=cuda moves a policy network
+# that is 0.15 ms of a ~118 ms step onto a card; it is harmless to rendering
+# and useless to the run.
+#
+# What DOES decide the run's speed is the node, because llvmpipe rasterises
+# on the CPU: 158 ms a frame on the Xeon E5-2620 v4 machines, 15 ms on EPYC,
+# 24 s under contention. --exclusive removes the contention. Getting the
+# rendering onto the card removes the rest, and
+# `bash slurm/gl_probe.sh --survey` asks every card type whether it can.
 #   bash slurm/train_rl.sh --submit circ_lm8_r10   # DQN and PPO x 3 seeds
 #
 # WHEN A RUN STOPS. Every episode is scored by its EXTRA-STEP RATIO,
@@ -310,32 +315,39 @@ fi
 # the network is 0.15 ms of a ~118 ms environment step, so the step is the
 # simulator and nothing else.
 #
-# WHAT IS NOT SETTLED is whether binding the driver made job 648949 slow.
-# That run took 4.6-18.5 s per step where this arena has done 0.10 s, and
-# every one of those seconds was inside Webots' own step -- the [slow step]
-# lines put it in `sim`, with image, hog and encode all at 0.0 s. So nothing
-# slowed the NETWORK down; something slowed the SIMULATOR down, which the
-# driver has no obvious route to. It ran on GPU4, and GPU4 had already done
-# this to job 637610 with no driver bound at all. Two explanations, one
-# measurement, and it was not a controlled comparison either way.
+# IT IS NOT THAT BINDING THE DRIVER BREAKS RENDERING. That was the first
+# theory for job 648949's 4.6-18.5 s per step and job 649015 refuted it:
+# glxinfo reports the same Mesa llvmpipe, direct rendering and GL version
+# with and without `--nv`, byte for byte. GLVND picks the vendor from the X
+# server, Xvfb says Mesa, and the GL libraries `--nv` shadows are the
+# vendor-neutral dispatch. 648949 was the node -- GPU4, which had already
+# done 234x to job 637610 with nothing bound -- which is what the `Sharing`
+# line above now records at the time.
 #
-# So: cpu stays the default, cuda warns, and the comparison that would
-# separate the two is a pair of runs on one node under --exclusive.
+# cuda warns anyway, because it is pointless here and the warning costs
+# nothing. What is worth doing about node-dependent speed is
+# `bash slurm/gl_probe.sh --survey`, which asks every card type whether it
+# can render through EGL; see container/README.md.
 if [[ "$(printf '%s' "${REALM_DEVICE:-cpu}" | tr 'A-Z' 'a-z')" == "cuda" ]]; then
     echo
-    echo "WARNING: REALM_DEVICE=cuda on a TRAINING run, which binds the host"
-    echo "         driver (--nv) into the container for a network that is"
-    echo "         0.15 ms of a ~118 ms step. SB3 advises CPU for an MlpPolicy"
-    echo "         and there is nothing here for a card to speed up."
+    echo "WARNING: REALM_DEVICE=cuda buys nothing on a TRAINING run. The policy"
+    echo "         is an MlpPolicy, so SB3 advises CPU, and the network is"
+    echo "         0.15 ms of a ~118 ms step -- the step is the simulator."
+    echo "         It does not harm rendering (job 649015 proved that), it just"
+    echo "         holds a card for no return."
     echo
     echo "         The configuration that converged, and the one to come back to:"
     echo "           sbatch --exclusive slurm/train_rl.sh $ARENA"
     echo
-    echo "         That passes NO gpu arguments at all -- byte for byte what the"
-    echo "         2026-11-24 run passed. Do not reach for REALM_BIND_DRIVER=0"
-    echo "         to get there: it unbinds the driver while REALM_DEVICE still"
-    echo "         says cuda, so torch is handed a card that is not there and"
-    echo "         the preflight below stops the job. Just drop REALM_DEVICE."
+    echo "         That passes NO gpu arguments at all. Do not reach for"
+    echo "         REALM_BIND_DRIVER=0 to get there: it unbinds the driver while"
+    echo "         REALM_DEVICE still says cuda, so torch is handed a card that"
+    echo "         is not there and the preflight below stops the job. Just drop"
+    echo "         REALM_DEVICE."
+    echo
+    echo "         To make the run's speed stop depending on which node SLURM"
+    echo "         gave you, the lever is the RENDERER, not the device:"
+    echo "           bash slurm/gl_probe.sh --survey"
     echo
 fi
 

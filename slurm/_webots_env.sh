@@ -301,6 +301,10 @@ write_runtime_ini() {
 render_mode() {
     VGL=()
     RENDER_GPU=0
+    # Does the renderer drive GLX DIRECTLY? Only `gpu` does. `vgl` wants the
+    # card too but reaches it through EGL, and the difference decides whether
+    # __GLX_VENDOR_LIBRARY_NAME is set -- see gpu_args().
+    RENDER_GLX=0
     case "${REALM_RENDER:-software}" in
         software)
             RENDER_GPU=0
@@ -322,8 +326,14 @@ render_mode() {
             # question this mode exists to answer, and it costs one second
             # to find out.
             RENDER_GPU=1
+            RENDER_GLX=1
             ;;
         vgl)
+            # The only path that can work on EVERY card here. EGL needs no X
+            # server and no display engine, so it is not shut out of the
+            # A100/H100/L40S nodes the way hardware GLX is -- those cards
+            # have no display engine at all and `gpu` cannot ever reach
+            # them. RENDER_GLX stays 0 on purpose.
             RENDER_GPU=1
             VGL=(vglrun -d "${VGL_DEVICE:-egl0}")
             ;;
@@ -383,30 +393,46 @@ gpu_args() {
     # The driver: for CUDA, for GL, or for both.
     GPU_ARGS=(--nv)
 
-    # The GL overrides: for GL only. The image pins software rendering at
-    # build time, these three are what take it off llvmpipe, and they belong
-    # ONLY to a job that asked to render on the card.
+    # `--nv` SHADOWS THE IMAGE'S MESA AND THAT IS FINE, measured. It mounts
+    # libGL, libGLX, libGLdispatch, libEGL and libOpenGL from the host
+    # alongside libcuda -- nvliblist.conf names them all -- into
+    # /.singularity.d/libs, which goes ahead of /usr/lib on LD_LIBRARY_PATH,
+    # so webots-bin really does resolve libGL.so.1 to the host's copy.
     #
-    # LEAVING THEM OUT IS NOT THE WHOLE OF THE FIX, which is what this
-    # comment said until job 648949. `--nv` is not a CUDA switch: singularity
-    # takes its library list from /etc/singularity/nvliblist.conf, and that
-    # list names libGL, libGLX, libGLX_nvidia, libGLdispatch, libEGL and
-    # libOpenGL alongside libcuda. Each one found on the host is mounted into
-    # /.singularity.d/libs, which goes on LD_LIBRARY_PATH -- searched BEFORE
-    # /etc/ld.so.cache and /usr/lib/x86_64-linux-gnu, so the host's GL stack
-    # shadows the image's Mesa whether these three overrides are passed or
-    # not. And LIBGL_ALWAYS_SOFTWARE is a MESA variable: if the entry points
-    # now come from NVIDIA's GLVND, nothing reads it.
+    # And glxinfo reports `direct rendering: Yes`, `Mesa`, `llvmpipe (LLVM
+    # 15.0.7)` either way, byte for byte (job 649015, GPU4, driver
+    # 530.30.02). Because the shadowed libraries are GLVND's VENDOR-NEUTRAL
+    # dispatch; the NVIDIA-specific vendor is libGLX_nvidia.so.0, which
+    # GLVND loads only when the X server asks for it. Xvfb says Mesa, so
+    # GLVND loads the container's libGLX_mesa.so.0 -- not in nvliblist.conf,
+    # never shadowed -- and Mesa reads LIBGL_ALWAYS_SOFTWARE=1 as always.
     #
-    # That is the leading explanation for job 648949's 4.6-18.5 s per step
-    # with every slow second inside Webots' own step. Not proven: GPU4 had
-    # also done 234x to job 637610 with no driver bound. bash
-    # slurm/gl_probe.sh settles it on a node in seconds, and
-    # container/README.md has the argument and the candidate fix.
+    # So binding the driver for torch does not touch rendering. Job 648949's
+    # 4.6-18.5 s per step was the node; GPU4 had already done 234x to job
+    # 637610 with nothing bound.
     [[ "${RENDER_GPU:-0}" == "1" ]] || return 0
+
+    # Off the image's software pins, for either GPU path.
     GPU_ARGS+=(--env LIBGL_ALWAYS_SOFTWARE=0
-               --env GALLIUM_DRIVER=
-               --env __GLX_VENDOR_LIBRARY_NAME=nvidia)
+               --env GALLIUM_DRIVER=)
+
+    # AND THE GLX VENDOR OVERRIDE IS FOR `gpu` ALONE.
+    #
+    # It tells GLVND to load libGLX_nvidia.so.0 for the application's own
+    # GLX connection. That connection goes to Xvfb, which carries no NVIDIA
+    # GLX extension, which is precisely why REALM_RENDER=gpu dies in one
+    # second with "FATAL: Webots could not initialize the rendering system"
+    # (job 637598, GPU4).
+    #
+    # `vgl` must NOT have it. Under vglrun, libvglfaker interposes Webots'
+    # GLX calls and services them through EGL on the card; the X connection
+    # that still reaches Xvfb is the 2D one, and it has to stay on a vendor
+    # Xvfb can serve. Setting this for vgl made the one path that can work
+    # on every card inherit the failure of the one that cannot -- which is
+    # what it did from the day the vgl branch was added until 2026-11-30,
+    # and is reason enough that it was never seen to work.
+    [[ "${RENDER_GLX:-0}" == "1" ]] || return 0
+    GPU_ARGS+=(--env __GLX_VENDOR_LIBRARY_NAME=nvidia)
     return 0
 }
 

@@ -431,119 +431,127 @@ What it buys is an open question and should be measured, not assumed: the
 network is 0.15 ms of a 118 ms environment step, so the honest expectation is
 "no worse".
 
-### It was not "no worse". Job 648949, 2026-11-30
+### It was not "no worse", and it was not `--nv` either. 2026-11-30
 
-The first training run with `software` + `cuda` came back at **4.6–18.5
-seconds per environment step**, against the 0.10 s this arena has done. It
-was killed nine steps into the baseline evaluation. So the paragraph above is
-the fourth claim about the GPU in this file to be contradicted by a run.
+Two things happened in one afternoon. Keeping them apart matters, because
+the first one is a retraction.
 
-**`--nv` is not a CUDA switch, and that is the whole of the problem.**
+**Job 648949: 4.6–18.5 seconds per environment step**, against the 0.10 s
+this arena has done, killed nine steps into the baseline evaluation. It was
+the first training run with `REALM_DEVICE=cuda`, so the first with `--nv` on
+a software-rendered job.
 
-Singularity reads `/etc/singularity/nvliblist.conf` to decide what to bring
-in from the host. That list is not only `libcuda` and `libnvidia-ml`. It also
-names:
+**I blamed `--nv`, with a mechanism, and the mechanism was wrong.** The
+argument was: `--nv` is not a CUDA switch. Singularity takes its library
+list from `/etc/singularity/nvliblist.conf`, which names `libGL`, `libGLX`,
+`libGLdispatch`, `libEGL` and `libOpenGL` alongside `libcuda`; each is
+mounted into `/.singularity.d/libs`, which goes ahead of `/usr/lib` on
+`LD_LIBRARY_PATH`; so the host's GL shadows the image's Mesa and
+`LIBGL_ALWAYS_SOFTWARE=1` — a *Mesa* variable — stops applying.
 
-```
-libGL.so        libGLX.so       libGLX_nvidia.so
-libGLdispatch.so    libEGL.so   libOpenGL.so    libGLESv2.so ...
-```
-
-Every one of those it finds on the host is bind-mounted into
-`/.singularity.d/libs` inside the container, and **that directory goes on
-`LD_LIBRARY_PATH`**. The dynamic linker searches `LD_LIBRARY_PATH` before
-`/etc/ld.so.cache` and before `/usr/lib/x86_64-linux-gnu`, so after `--nv`
-the host's NVIDIA GL stack sits in front of the Mesa one this image installs
-with `libgl1-mesa-glx`. Asking for a CUDA context replaces the OpenGL
-implementation as a side effect.
-
-Which is why the image's two pins may not save it:
-
-```dockerfile
-ENV LIBGL_ALWAYS_SOFTWARE=1
-ENV GALLIUM_DRIVER=llvmpipe
-```
-
-Both are **Mesa** variables. If the GL entry points now come from NVIDIA's
-GLVND dispatch, Mesa is never consulted and the pins have nothing to act on.
-The earlier claim in this file — that leaving them alone is enough because
-"GLVND's GLX dispatch lands back on Mesa in any case" — assumed the container
-would still be *using* Mesa's GLVND. Under `--nv` it may not be using Mesa's
-anything.
-
-What happens then depends on the node, because the host libraries do:
-
-| | |
-|---|---|
-| GLVND falls back to the Mesa vendor | nothing changes |
-| vendor selection fails outright | *FATAL: Webots could not initialize the rendering system* — **job 637598, GPU4** |
-| GLX keeps working but loses **direct** rendering | every GL call marshalled through the X protocol and rasterised in the X server rather than in process — **10–100x, on every frame** |
-
-The third is what job 648949 looks like.
-
-**The evidence is uniformity, and I read it backwards the first time.** The
-breakdown puts every slow second inside Webots' own step:
+Every step of that is true. **And it changes nothing.** Job 649015 on GPU4,
+driver 530.30.02:
 
 ```
-[slow step] 10.8s at step 2 ... observe 10.7s [sim 10.7 + image 0.0 + hog 0.0 + encode 0.0]
+                       without --nv                with --nv
+libGL.so.1       /lib/x86_64-linux-gnu/      /.singularity.d/libs/
+libGLX.so.0      /lib/x86_64-linux-gnu/      /.singularity.d/libs/
+libGLdispatch.so.0  /lib/x86_64-linux-gnu/   /.singularity.d/libs/
+
+direct rendering        Yes                        Yes
+OpenGL vendor           Mesa                       Mesa
+OpenGL renderer    llvmpipe (LLVM 15.0.7)     llvmpipe (LLVM 15.0.7)
+OpenGL version    4.5 Mesa 23.2.1-1ubuntu3    4.5 Mesa 23.2.1-1ubuntu3
 ```
 
-`sim` is `experiment_supervisor.step()`. Image fetch, HOG, the ensemble
-encode and the policy forward pass are all 0.0 s, so nothing slowed the
-network down — the renderer did. And the first **nine consecutive steps**
-were 4.6, 10.8, 9.6, 11.8, 9.8, 16.2, 6.8, 8.5 and 18.5 s. `REALM_SLOW_STEP`
-is 2.0, so only steps over two seconds print at all: there were no fast steps
-hiding between those. Every frame was slow.
+The shadowing is real and completely benign, because that is precisely what
+GLVND exists to do. The libraries `--nv` mounts are the **vendor-neutral
+dispatch**; the NVIDIA-specific vendor library is `libGLX_nvidia.so.0`,
+which GLVND loads *only when the X server asks for it*. Xvfb says Mesa, so
+GLVND loads the container's `libGLX_mesa.so.0` — which is not in
+`nvliblist.conf` and is never shadowed — Mesa reads
+`LIBGL_ALWAYS_SOFTWARE=1`, and llvmpipe rasterises. As designed.
 
-Contention does not look like that. The GPU6 render check, **also under
-`--nv`**, ran 17 of 19 captures at ~165 ms with two outliers at 4.8 s and
-6.3 s. That is a busy machine. A broken GL path is slow on every frame, and
-this was slow on every frame.
+**So `--nv` is cleared.** Binding the driver so torch can see the card does
+not disturb software rendering, on this node, with this driver.
 
-Job 637610 — 24 s per step on GPU4 with no driver bound, which predates all
-of this — proves GPU4 *can* be slow on its own. It does not make that the
-explanation here, and weighting it as heavily as the first write-up of this
-section did was a mistake: it ignored the one discriminating feature in the
-data.
+I also argued that *uniform* slowness ruled out contention, since the GPU6
+render check had been spiky — 17 of 19 captures at 165 ms with two outliers.
+That was bad reasoning. Spikiness is the signature of *intermittent*
+contention; sustained load gives sustained slowness, and nine consecutive
+slow steps is what a node saturated for two minutes looks like. The
+discriminating feature I claimed to have found was not one.
 
-**The test, which takes seconds and no Webots:** `slurm/gl_probe.sh`. It
-lists the GL libraries `--nv` mounts, runs `ldd` on `webots-bin` with and
-without it to see which `libGL.so.1` the linker actually resolves, and runs
-`glxinfo -B` under Xvfb both ways on one node. `direct rendering: No` under
-`--nv` is the finding; llvmpipe in process always says `Yes`.
+Job 648949 was the node. GPU4, which this file already recorded at 24 s per
+step for job 637610 — same arena, two days after 0.10 s, with nothing bound.
+`train_rl.sh` now prints `Sharing : N other job(s) on <node>` with the load
+average, so the next one says so in its own log instead of starting this
+argument again.
+
+### Which leaves the real problem: the scheduler picks the run's speed
+
+Software rendering is the entire cost of an environment step, and its speed
+is a property of the node — 158 ms a frame on the 32-core Xeon E5-2620 v4
+machines, 15 ms on 64-core EPYC, 24 s under contention. SLURM chooses the
+node. So SLURM chooses how long the run takes, and `--exclusive` only
+removes the contention term, not the 10x spread between node classes.
+
+The way out is to stop rasterising on the shared CPUs. Of the three paths,
+only one can generalise:
+
+| path | needs | works on every card? |
+|---|---|---|
+| `software` | nothing | yes, and it is the problem |
+| `gpu` (hardware GLX) | an X server carrying the NVIDIA GLX extension — Xvfb has none, and a real Xorg bound to the BusID needs **root on the node** | **no.** It also needs a display engine, so the A100/H100/L40S nodes are excluded in principle, not just in practice |
+| `vgl` (VirtualGL → EGL) | `libEGL_nvidia` (bound by `--nv`) and the EGL vendor JSON (bound by `render_mode`) | **yes, in principle.** EGL needs no X server and no display engine, so compute-only cards are reachable. No root |
+
+This is also the standard answer outside this repo: the Webots documentation's
+own check is `glxinfo | grep OpenGL` — if the renderer names the card,
+acceleration is live; if it says Mesa or llvmpipe, it is on the CPU — and the
+usual remedies given are a headless Xorg tied to the GPU's BusID *or*
+wrapping with `vglrun`. The first needs root. So VirtualGL is the remaining
+option, which is why it is in the image.
+
+**Two things were wrong with the `vgl` path, which is why it had never been
+seen to work.** It set `__GLX_VENDOR_LIBRARY_NAME=nvidia`, inherited from the
+`gpu` branch. That tells GLVND to load `libGLX_nvidia.so.0` for the
+application's own GLX connection — the one that goes to Xvfb, which carries
+no NVIDIA GLX extension. In other words the one path that *can* work on every
+card was configured to fail in exactly the way the one that *cannot* does
+(job 637598, one second, *FATAL: Webots could not initialize the rendering
+system*). `gpu_args()` now keys that override off `RENDER_GLX`, which only
+`REALM_RENDER=gpu` sets.
+
+And nothing had ever measured it. `slurm/gl_probe.sh` section 4 now runs
+`vglrun -d egl0 glxinfo -B` under Xvfb with exactly the arguments a
+`REALM_RENDER=vgl` job would pass, and prints one greppable line:
+
+```
+VGL-RESULT  GPU4  |  NVIDIA GeForce GTX 1080 Ti  |  <renderer string>
+```
+
+If that renderer names the card, GPU rendering works there with no root. If
+it still says llvmpipe, EGL is not usable on that card.
+
+**And it has to be every card, not one node**, which is what the survey is
+for:
 
 ```bash
-sbatch --nodelist=GPU4 slurm/gl_probe.sh
+bash slurm/gl_probe.sh --survey                     # one job per card type
+grep -h VGL-RESULT slurm/logs/glprobe-*.out         # the table
 ```
 
-It deliberately has no authority over anything — see the gravestone of
-`gl_info()` in `_webots_env.sh` for what a GL pre-flight that can change a
-setting costs.
+`sinfo -N` is read one line per node, deduplicated by GRES, so the result is
+a row per distinct card — `gtx1080ti`, `a100`, `l40s`, `h100` — rather than
+an anecdote about whichever node the queue happened to hand over.
 
-**If it is confirmed**, the fix is not `REALM_BIND_DRIVER=0`: that unbinds
-the driver while `REALM_DEVICE` still says `cuda`, so `pick_device` hands
-torch a card that is not there and the preflight stops the job. The fix is
-either to keep training on CPU, where there is nothing to gain anyway, or to
-put the container's own Mesa back in front of the bound libraries for the
-Webots process — `LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu` ahead of
-`/.singularity.d/libs`, which keeps `libcuda` reachable for torch while GL
-resolves to Mesa. That is a one-line change to `gpu_args()` and it is
-untested, so it is not in the tree.
-
-**Meanwhile** `REALM_DEVICE` stays `cpu` for training, which passes no gpu
-arguments at all — byte for byte what the 2026-11-24 run converged under.
-`train_rl.sh` warns if a run asks for the card, and its header now prints how
-many other jobs are on the node so the contention question answers itself
-next time.
-
-Nothing was reverted to get back to the working configuration, because
-nothing needed to be: `software` + `cpu` was always the default and always
-produced an empty `GPU_ARGS`. The slow run happened because it was *asked*
-for `REALM_DEVICE=cuda`.
-
-The capability itself is real and was demonstrated: job 648725 printed
-`torch 2.5.1+cu121  cuda True` on a 1080 Ti with Mesa still drawing. What is
-not established is that it is free.
+**Until that table exists**, training stays on `software` + `cpu`, which
+passes no gpu arguments at all and is byte for byte what the 2026-11-24 run
+converged under. Nothing was reverted to get there, because nothing needed
+to be: that was always the default. Job 648949 was slow because it was
+*asked* for `REALM_DEVICE=cuda`, and the card buys nothing for an MlpPolicy
+— SB3 says so itself on every such run, and the network is 0.15 ms of a
+118 ms step.
 
 ### What the software-rendering path taught us anyway
 
