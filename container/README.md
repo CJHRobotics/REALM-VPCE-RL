@@ -431,6 +431,55 @@ What it buys is an open question and should be measured, not assumed: the
 network is 0.15 ms of a 118 ms environment step, so the honest expectation is
 "no worse".
 
+### It was not "no worse". Job 648949, 2026-11-30
+
+The first training run with `software` + `cuda` came back at **4.6–18.5
+seconds per environment step**, against the 0.10 s this arena has done. It
+was killed after nine steps of the baseline evaluation. So the paragraph
+directly above is now the fourth claim about the GPU on this cluster to be
+contradicted by a measurement, and the honest reading of that pattern is to
+stop predicting.
+
+What the log pins down, from the `[slow step]` breakdown:
+
+```
+[slow step] 10.8s at step 2 ... observe 10.7s [sim 10.7 + image 0.0 + hog 0.0 + encode 0.0]
+```
+
+Every second is in `sim` — `experiment_supervisor.step()`, Webots advancing
+physics and rendering. Image fetch, HOG and the ensemble encode are 0.0 s,
+and the policy forward pass is 0.0 s. **Nothing slowed the network down. The
+simulator slowed down.** Which is awkward for the obvious suspect, because
+binding `libcuda.so.1` has no evident route to Webots' own step when
+`LIBGL_ALWAYS_SOFTWARE=1` is still set and llvmpipe is still rasterising.
+
+The other suspect has form. It ran on **GPU4**, and GPU4 is the node this
+file already records at 24 s per step for job 637610 — 234x, same arena, two
+days after 0.10 s, **with no driver bound at all**, because that predates any
+of this. The earlier render check under `software` + `cuda` on GPU6 fits
+contention better than a broken GL path too: 17 of 19 captures at ~165 ms
+with two outliers at 4.8 s and 6.3 s. A disturbed Mesa stack would be slow
+on every capture, not two in nineteen.
+
+So: two sufficient explanations, one uncontrolled measurement, no comparison.
+`--nv` is not exonerated and it is not convicted.
+
+**The decision.** `REALM_DEVICE` stays `cpu` for training, which passes no
+gpu arguments to singularity at all — byte for byte what the 2026-11-24 run
+converged under. `train_rl.sh` now warns if a run asks for the card, and its
+header prints how many other jobs are on the node, so the next slow run
+answers this question in its own log instead of starting the argument again.
+
+Nothing was reverted to get back to the working configuration, because
+nothing needed to be: `software` + `cpu` was always the default and always
+produced an empty `GPU_ARGS`. The slow run happened because it was *asked*
+for `REALM_DEVICE=cuda`.
+
+**What would settle it**: two runs on one node under `--exclusive`, identical
+but for `REALM_DEVICE`, 20 episodes each. Until then the driver split is a
+capability that works — job 648725 proved `torch ... cuda True` on a 1080 Ti
+with Mesa still drawing — and not one to use for training.
+
 ### What the software-rendering path taught us anyway
 
 Under llvmpipe the node matters far more than the allocation: a bare step is
@@ -509,15 +558,22 @@ said all of the following was outstanding:
   The claim that `WebotsEnv` "has not yet run inside the container" is stale.
 - **The image says what it is.** `/etc/realm-image.json`, printed by the
   preflight in every job log.
+- **A job log says what else was on the machine.** `train_rl.sh` prints the
+  number of other SLURM jobs on the node and the load average beside the core
+  count. Job 637610's 234x and job 648949's 40-180x both had to be argued
+  about after the fact because neither log recorded it.
 - **The image is this repo's own.** `realm-webots-rl`, so a rebuild here
   cannot touch the place-field paper's image.
 
 **Still not done:**
 
-- **Measure whether `REALM_DEVICE=cuda` is worth anything.** The path exists
-  now; what it costs or saves has not been measured. The network is 0.15 ms
-  of a 118 ms step, so the expectation is "no worse", and an expectation is
-  what the three retracted sections above were each built on.
+- **Separate `--nv` from node contention.** The one training run with
+  `REALM_DEVICE=cuda` (648949) came back 40-180x slow, on GPU4, which had
+  already done the same thing to a run with no driver bound. Two sufficient
+  explanations, no controlled comparison. The test is two 20-episode runs on
+  one node under `--exclusive`, identical but for `REALM_DEVICE`. Until it is
+  run, training stays on `cpu` and `train_rl.sh` warns if asked otherwise.
+  See "It was not 'no worse'" above.
 - **Reconcile `train_rl.sh`'s SLURM header with software rendering.** It asks
   for `--gres=gpu:1` and excludes `GPU1,GPU2,GPU45,...` on the stated grounds
   that "this one renders through GLX". It does not — it renders in software by

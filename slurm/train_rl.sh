@@ -15,6 +15,14 @@
 #   REALM_TIMESTEPS=200000 sbatch slurm/train_rl.sh circ_lm8_r10
 #   REALM_ALGO=PPO REALM_SEED=1 sbatch slurm/train_rl.sh circ_lm8_r10
 #   REALM_MAX_EPISODES=3000 sbatch slurm/train_rl.sh circ_lm8_r10
+#   sbatch --exclusive slurm/train_rl.sh circ_lm8_r10   # when a run came back slow
+#
+# LEAVE REALM_DEVICE ALONE for this job. It defaults to cpu, which passes no
+# gpu arguments to singularity at all, and that is the configuration the
+# 2026-11-24 run converged under. REALM_DEVICE=cuda binds the host driver for
+# a policy network that is 0.15 ms of a ~118 ms step, and the one run of it
+# (648949) came back 40-180x slow. See the warning further down for what is
+# and is not established about why.
 #   bash slurm/train_rl.sh --submit circ_lm8_r10   # DQN and PPO x 3 seeds
 #
 # WHEN A RUN STOPS. Every episode is scored by its EXTRA-STEP RATIO,
@@ -250,6 +258,35 @@ echo "Device  : ${REALM_DEVICE:-cpu}   driver ${GPU_ARGS[0]:-not bound}"
 echo "Python  : $PYTHON_BIN"
 echo "Binds   : ${BINDS[*]+${BINDS[*]}}${BINDS[0]:-(none needed - auto-mounted)}"
 echo "Display : :$XVFB_DISPLAY  $XVFB_SCREEN   webots port $WEBOTS_PORT"
+# WHAT ELSE IS ON THE MACHINE. A run that comes back slow is almost always
+# a busy node, and the log should say so AT THE TIME. Job 637610 ran at 24 s
+# per environment step on GPU4 against 0.10 s for the same arena two days
+# before -- 234x, identical code, identical render path -- and nothing in its
+# log recorded what else was there, so the cause had to be argued about
+# afterwards from nothing. Job 648949 then did the same thing on the same
+# node, and the same argument started again.
+#
+# The resource to watch is CPU and memory bandwidth, NOT the GPU: llvmpipe
+# rasterises on the cores, which is why this job asks for 32 of them. A GPU
+# utilisation figure here would be measuring the wrong thing entirely.
+#
+# Every substitution is guarded. squeue exits non-zero where the scheduler
+# is not reachable and `grep -c` exits 1 when it matches nothing; under
+# `set -e` one unguarded substitution in an assignment ends the job here,
+# before Webots is launched. That exact mistake cost a debugging round in
+# image_stamp(), so it is spelled out rather than remembered.
+NODE_SHORT="$(hostname -s 2>/dev/null || echo unknown)"
+# '?' where there is no scheduler, because "0 other jobs" would be a claim
+# this cannot make off a compute node and would read as reassurance.
+if command -v squeue >/dev/null 2>&1; then
+    PEERS="$(squeue -h -w "$NODE_SHORT" -o '%i' 2>/dev/null \
+             | grep -cv "^${SLURM_JOB_ID:-nojob}$" || true)"
+else
+    PEERS='?'
+fi
+echo "Sharing : ${PEERS:-?} other job(s) on $NODE_SHORT   load $(cut -d' ' -f1-3 /proc/loadavg 2>/dev/null || echo '?') over $(nproc 2>/dev/null || echo '?') cores"
+echo "          If a step is slow, this line is the first place to look --"
+echo "          sbatch --exclusive slurm/train_rl.sh $ARENA holds the node."
 echo "Started : $(date -Is)"
 echo "Git     : $(git rev-parse --short HEAD 2>/dev/null || echo 'no git')"
 echo "===================================================================="
@@ -263,6 +300,43 @@ if [[ -n "$(ls -A "$OUT_DIR" 2>/dev/null)" ]]; then
     ls -1 "$OUT_DIR" | sed 's/^/        /'
     echo "      Only files written by THIS job will be reported. Delete them"
     echo "      first if you would rather start clean."
+fi
+
+# REALM_DEVICE=cuda ON A TRAINING RUN IS ALMOST CERTAINLY A MISTAKE, and
+# this says so rather than letting it cost a walltime. The card buys nothing
+# here and SB3 states that itself on every such run -- "you are trying to run
+# PPO on the GPU, but it is primarily intended to run on the CPU when not
+# using a CNN policy" -- which matches the measurement this repo already had:
+# the network is 0.15 ms of a ~118 ms environment step, so the step is the
+# simulator and nothing else.
+#
+# WHAT IS NOT SETTLED is whether binding the driver made job 648949 slow.
+# That run took 4.6-18.5 s per step where this arena has done 0.10 s, and
+# every one of those seconds was inside Webots' own step -- the [slow step]
+# lines put it in `sim`, with image, hog and encode all at 0.0 s. So nothing
+# slowed the NETWORK down; something slowed the SIMULATOR down, which the
+# driver has no obvious route to. It ran on GPU4, and GPU4 had already done
+# this to job 637610 with no driver bound at all. Two explanations, one
+# measurement, and it was not a controlled comparison either way.
+#
+# So: cpu stays the default, cuda warns, and the comparison that would
+# separate the two is a pair of runs on one node under --exclusive.
+if [[ "$(printf '%s' "${REALM_DEVICE:-cpu}" | tr 'A-Z' 'a-z')" == "cuda" ]]; then
+    echo
+    echo "WARNING: REALM_DEVICE=cuda on a TRAINING run, which binds the host"
+    echo "         driver (--nv) into the container for a network that is"
+    echo "         0.15 ms of a ~118 ms step. SB3 advises CPU for an MlpPolicy"
+    echo "         and there is nothing here for a card to speed up."
+    echo
+    echo "         The configuration that converged, and the one to come back to:"
+    echo "           sbatch --exclusive slurm/train_rl.sh $ARENA"
+    echo
+    echo "         That passes NO gpu arguments at all -- byte for byte what the"
+    echo "         2026-11-24 run passed. Do not reach for REALM_BIND_DRIVER=0"
+    echo "         to get there: it unbinds the driver while REALM_DEVICE still"
+    echo "         says cuda, so torch is handed a card that is not there and"
+    echo "         the preflight below stops the job. Just drop REALM_DEVICE."
+    echo
 fi
 
 preflight || { echo 'PREFLIGHT FAILED - not launching Webots' >&2; exit 1; }
