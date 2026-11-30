@@ -435,50 +435,115 @@ network is 0.15 ms of a 118 ms environment step, so the honest expectation is
 
 The first training run with `software` + `cuda` came back at **4.6–18.5
 seconds per environment step**, against the 0.10 s this arena has done. It
-was killed after nine steps of the baseline evaluation. So the paragraph
-directly above is now the fourth claim about the GPU on this cluster to be
-contradicted by a measurement, and the honest reading of that pattern is to
-stop predicting.
+was killed nine steps into the baseline evaluation. So the paragraph above is
+the fourth claim about the GPU in this file to be contradicted by a run.
 
-What the log pins down, from the `[slow step]` breakdown:
+**`--nv` is not a CUDA switch, and that is the whole of the problem.**
+
+Singularity reads `/etc/singularity/nvliblist.conf` to decide what to bring
+in from the host. That list is not only `libcuda` and `libnvidia-ml`. It also
+names:
+
+```
+libGL.so        libGLX.so       libGLX_nvidia.so
+libGLdispatch.so    libEGL.so   libOpenGL.so    libGLESv2.so ...
+```
+
+Every one of those it finds on the host is bind-mounted into
+`/.singularity.d/libs` inside the container, and **that directory goes on
+`LD_LIBRARY_PATH`**. The dynamic linker searches `LD_LIBRARY_PATH` before
+`/etc/ld.so.cache` and before `/usr/lib/x86_64-linux-gnu`, so after `--nv`
+the host's NVIDIA GL stack sits in front of the Mesa one this image installs
+with `libgl1-mesa-glx`. Asking for a CUDA context replaces the OpenGL
+implementation as a side effect.
+
+Which is why the image's two pins may not save it:
+
+```dockerfile
+ENV LIBGL_ALWAYS_SOFTWARE=1
+ENV GALLIUM_DRIVER=llvmpipe
+```
+
+Both are **Mesa** variables. If the GL entry points now come from NVIDIA's
+GLVND dispatch, Mesa is never consulted and the pins have nothing to act on.
+The earlier claim in this file — that leaving them alone is enough because
+"GLVND's GLX dispatch lands back on Mesa in any case" — assumed the container
+would still be *using* Mesa's GLVND. Under `--nv` it may not be using Mesa's
+anything.
+
+What happens then depends on the node, because the host libraries do:
+
+| | |
+|---|---|
+| GLVND falls back to the Mesa vendor | nothing changes |
+| vendor selection fails outright | *FATAL: Webots could not initialize the rendering system* — **job 637598, GPU4** |
+| GLX keeps working but loses **direct** rendering | every GL call marshalled through the X protocol and rasterised in the X server rather than in process — **10–100x, on every frame** |
+
+The third is what job 648949 looks like.
+
+**The evidence is uniformity, and I read it backwards the first time.** The
+breakdown puts every slow second inside Webots' own step:
 
 ```
 [slow step] 10.8s at step 2 ... observe 10.7s [sim 10.7 + image 0.0 + hog 0.0 + encode 0.0]
 ```
 
-Every second is in `sim` — `experiment_supervisor.step()`, Webots advancing
-physics and rendering. Image fetch, HOG and the ensemble encode are 0.0 s,
-and the policy forward pass is 0.0 s. **Nothing slowed the network down. The
-simulator slowed down.** Which is awkward for the obvious suspect, because
-binding `libcuda.so.1` has no evident route to Webots' own step when
-`LIBGL_ALWAYS_SOFTWARE=1` is still set and llvmpipe is still rasterising.
+`sim` is `experiment_supervisor.step()`. Image fetch, HOG, the ensemble
+encode and the policy forward pass are all 0.0 s, so nothing slowed the
+network down — the renderer did. And the first **nine consecutive steps**
+were 4.6, 10.8, 9.6, 11.8, 9.8, 16.2, 6.8, 8.5 and 18.5 s. `REALM_SLOW_STEP`
+is 2.0, so only steps over two seconds print at all: there were no fast steps
+hiding between those. Every frame was slow.
 
-The other suspect has form. It ran on **GPU4**, and GPU4 is the node this
-file already records at 24 s per step for job 637610 — 234x, same arena, two
-days after 0.10 s, **with no driver bound at all**, because that predates any
-of this. The earlier render check under `software` + `cuda` on GPU6 fits
-contention better than a broken GL path too: 17 of 19 captures at ~165 ms
-with two outliers at 4.8 s and 6.3 s. A disturbed Mesa stack would be slow
-on every capture, not two in nineteen.
+Contention does not look like that. The GPU6 render check, **also under
+`--nv`**, ran 17 of 19 captures at ~165 ms with two outliers at 4.8 s and
+6.3 s. That is a busy machine. A broken GL path is slow on every frame, and
+this was slow on every frame.
 
-So: two sufficient explanations, one uncontrolled measurement, no comparison.
-`--nv` is not exonerated and it is not convicted.
+Job 637610 — 24 s per step on GPU4 with no driver bound, which predates all
+of this — proves GPU4 *can* be slow on its own. It does not make that the
+explanation here, and weighting it as heavily as the first write-up of this
+section did was a mistake: it ignored the one discriminating feature in the
+data.
 
-**The decision.** `REALM_DEVICE` stays `cpu` for training, which passes no
-gpu arguments to singularity at all — byte for byte what the 2026-11-24 run
-converged under. `train_rl.sh` now warns if a run asks for the card, and its
-header prints how many other jobs are on the node, so the next slow run
-answers this question in its own log instead of starting the argument again.
+**The test, which takes seconds and no Webots:** `slurm/gl_probe.sh`. It
+lists the GL libraries `--nv` mounts, runs `ldd` on `webots-bin` with and
+without it to see which `libGL.so.1` the linker actually resolves, and runs
+`glxinfo -B` under Xvfb both ways on one node. `direct rendering: No` under
+`--nv` is the finding; llvmpipe in process always says `Yes`.
+
+```bash
+sbatch --nodelist=GPU4 slurm/gl_probe.sh
+```
+
+It deliberately has no authority over anything — see the gravestone of
+`gl_info()` in `_webots_env.sh` for what a GL pre-flight that can change a
+setting costs.
+
+**If it is confirmed**, the fix is not `REALM_BIND_DRIVER=0`: that unbinds
+the driver while `REALM_DEVICE` still says `cuda`, so `pick_device` hands
+torch a card that is not there and the preflight stops the job. The fix is
+either to keep training on CPU, where there is nothing to gain anyway, or to
+put the container's own Mesa back in front of the bound libraries for the
+Webots process — `LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu` ahead of
+`/.singularity.d/libs`, which keeps `libcuda` reachable for torch while GL
+resolves to Mesa. That is a one-line change to `gpu_args()` and it is
+untested, so it is not in the tree.
+
+**Meanwhile** `REALM_DEVICE` stays `cpu` for training, which passes no gpu
+arguments at all — byte for byte what the 2026-11-24 run converged under.
+`train_rl.sh` warns if a run asks for the card, and its header now prints how
+many other jobs are on the node so the contention question answers itself
+next time.
 
 Nothing was reverted to get back to the working configuration, because
 nothing needed to be: `software` + `cpu` was always the default and always
 produced an empty `GPU_ARGS`. The slow run happened because it was *asked*
 for `REALM_DEVICE=cuda`.
 
-**What would settle it**: two runs on one node under `--exclusive`, identical
-but for `REALM_DEVICE`, 20 episodes each. Until then the driver split is a
-capability that works — job 648725 proved `torch ... cuda True` on a 1080 Ti
-with Mesa still drawing — and not one to use for training.
+The capability itself is real and was demonstrated: job 648725 printed
+`torch 2.5.1+cu121  cuda True` on a 1080 Ti with Mesa still drawing. What is
+not established is that it is free.
 
 ### What the software-rendering path taught us anyway
 

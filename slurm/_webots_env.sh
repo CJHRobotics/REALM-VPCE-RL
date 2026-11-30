@@ -385,9 +385,24 @@ gpu_args() {
 
     # The GL overrides: for GL only. The image pins software rendering at
     # build time, these three are what take it off llvmpipe, and they belong
-    # ONLY to a job that asked to render on the card. Leaving them out is the
-    # whole of the fix -- it is what lets torch have the driver while Webots
-    # keeps rasterising in software.
+    # ONLY to a job that asked to render on the card.
+    #
+    # LEAVING THEM OUT IS NOT THE WHOLE OF THE FIX, which is what this
+    # comment said until job 648949. `--nv` is not a CUDA switch: singularity
+    # takes its library list from /etc/singularity/nvliblist.conf, and that
+    # list names libGL, libGLX, libGLX_nvidia, libGLdispatch, libEGL and
+    # libOpenGL alongside libcuda. Each one found on the host is mounted into
+    # /.singularity.d/libs, which goes on LD_LIBRARY_PATH -- searched BEFORE
+    # /etc/ld.so.cache and /usr/lib/x86_64-linux-gnu, so the host's GL stack
+    # shadows the image's Mesa whether these three overrides are passed or
+    # not. And LIBGL_ALWAYS_SOFTWARE is a MESA variable: if the entry points
+    # now come from NVIDIA's GLVND, nothing reads it.
+    #
+    # That is the leading explanation for job 648949's 4.6-18.5 s per step
+    # with every slow second inside Webots' own step. Not proven: GPU4 had
+    # also done 234x to job 637610 with no driver bound. bash
+    # slurm/gl_probe.sh settles it on a node in seconds, and
+    # container/README.md has the argument and the candidate fix.
     [[ "${RENDER_GPU:-0}" == "1" ]] || return 0
     GPU_ARGS+=(--env LIBGL_ALWAYS_SOFTWARE=0
                --env GALLIUM_DRIVER=
