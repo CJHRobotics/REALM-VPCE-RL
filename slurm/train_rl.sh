@@ -47,6 +47,19 @@
 # window of failures can average away. The step ceiling is a backstop
 # against a pathological run choosing its own walltime, nothing more.
 #
+# WHAT THE LOG SAYS WHILE IT RUNS. A line every REALM_LOG_EVERY episodes
+# (10) with the episodes used against the budget, the pooled window mean
+# ESR and the worst start's, the trailing success rate, episode length and
+# reward, and an eta for exhausting the episode budget at the recent rate.
+# Every REALM_ESR_WINDOW episodes it adds the per-start breakdown and the
+# optimiser diagnostics. So `cat`ing this file says how far along the run
+# is and how close it is to its own stopping rule.
+#
+# SB3's own table is off (REALM_SB3_VERBOSE=1 brings it back). It printed
+# twenty-two rows per iteration, most of them hyperparameters that
+# agents.py sets and config.json records, and it did not contain either of
+# the two numbers that end the run.
+#
 # Either way the run then draws final_paths.png -- the routes the policy
 # actually takes. A failure has a shape, so that figure is drawn whether
 # the run converged or not.
@@ -222,6 +235,7 @@ echo "Algo    : ${REALM_ALGO:-PPO}   seed=${REALM_SEED:-0}"
 echo "Stop at : every start under ${REALM_ESR_THRESHOLD:-1.0} extra steps per optimal step,"
 echo "          averaged over the last ${REALM_ESR_WINDOW:-100} episodes"
 echo "Budget  : ${REALM_MAX_EPISODES:-1000} episodes   (${REALM_TIMESTEPS:-250000} steps as a backstop)"
+echo "Logging : a line every ${REALM_LOG_EVERY:-10} episodes, per start every ${REALM_ESR_WINDOW:-100}   (SB3 table: ${REALM_SB3_VERBOSE:-0})"
 echo "Teleport: ${REALM_TELEPORT:-1}   shaping=${REALM_SHAPING:-0}   turn=${REALM_TURN:-0}   step=${REALM_STEP_COST:--0.03}"
 echo "Image   : $SIF"
 # Recorded because it is provenance, not configuration: a dataset
@@ -303,6 +317,8 @@ timeout --signal=TERM --kill-after=60 "$WEBOTS_TIMEOUT" \
     --env REALM_ESR_WINDOW="${REALM_ESR_WINDOW:-100}" \
     --env REALM_MIN_PER_START="${REALM_MIN_PER_START:-10}" \
     --env REALM_DEVICE="${REALM_DEVICE:-cpu}" \
+    --env REALM_LOG_EVERY="${REALM_LOG_EVERY:-10}" \
+    --env REALM_SB3_VERBOSE="${REALM_SB3_VERBOSE:-0}" \
     --env LP_NUM_THREADS="$LP_NUM_THREADS" \
     "$SIF" \
     xvfb-run -n "$XVFB_DISPLAY" -s "-screen 0 $XVFB_SCREEN" \

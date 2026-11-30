@@ -31,6 +31,8 @@ without editing anything. They are read once, at the top, and echoed:
     REALM_ESR_WINDOW   trailing episodes the means run over    (100)
     REALM_MIN_PER_START episodes a start needs to be judged    (10)
     REALM_DEVICE      cpu or cuda for the network             (cpu)
+    REALM_LOG_EVERY   episodes between progress lines         (10)
+    REALM_SB3_VERBOSE 1 restores SB3's own per-iteration table (0)
 
 Output goes to data/vpce/rl_runs/<tag>/: the SB3 model, the Monitor CSV of
 per-episode reward and length -- which is the learning curve, and so the
@@ -131,6 +133,18 @@ MAX_EPISODES = int(os.environ.get('REALM_MAX_EPISODES', 1000))
 ESR_THRESHOLD = float(os.environ.get('REALM_ESR_THRESHOLD', 1.0))
 ESR_WINDOW = int(os.environ.get('REALM_ESR_WINDOW', 100))
 MIN_PER_START = int(os.environ.get('REALM_MIN_PER_START', 10))
+# Episodes between progress lines. 0 silences them.
+LOG_EVERY = int(os.environ.get('REALM_LOG_EVERY', 10))
+# SB3's own table is off by default. It printed twenty-two rows per
+# iteration, of which clip_range, learning_rate, gamma and n_steps are
+# settings agents.py chose and config.json records -- repeated a hundred
+# times each -- while the two numbers that decide when this run ends,
+# episodes used and the worst start's mean extra-step ratio, were not in it
+# at all and could not be: the stopping rule lives in the callback. What
+# replaces it is ExtraStepStopper's progress line, which carries both,
+# plus the optimiser diagnostics worth keeping on the slower cadence.
+# Set this to 1 to get the table back alongside.
+SB3_VERBOSE = int(os.environ.get('REALM_SB3_VERBOSE', 0))
 TAG = os.environ.get(
     'REALM_RUN_TAG',
     f'{MAZE}_{ALGO.lower()}_s{SEED}' + ('_shaped' if SHAPING else ''))
@@ -237,6 +251,7 @@ with open(f'{OUT_DIR}/config.json', 'w') as f:
                    optimal_steps={str(k): v for k, v in OPTIMAL.items()},
                    esr_threshold=ESR_THRESHOLD, esr_window=ESR_WINDOW,
                    min_per_start=MIN_PER_START,
+                   log_every=LOG_EVERY, sb3_verbose=SB3_VERBOSE,
                    hyperparameters=algo_kwargs(ALGO)), f, indent=2)
 
 
@@ -308,8 +323,15 @@ if EVAL_ONLY:
     rate, mean_len = evaluate(model)
     print(f'eval: success {rate:.0%}  mean steps {mean_len:.1f}', flush=True)
 else:
-    model = make_agent(ALGO, env, seed=SEED, verbose=1,
+    model = make_agent(ALGO, env, seed=SEED, verbose=SB3_VERBOSE,
                        device=os.environ.get('REALM_DEVICE', 'cpu'))
+    # Where the policy ACTUALLY landed, which is not what REALM_DEVICE
+    # asked for: pick_device falls back to CPU on a card that reports
+    # itself available and then refuses a context. SB3 printed this line
+    # itself at verbose=1 and it is the one thing from that output worth
+    # keeping, so print it here rather than lose it with the table.
+    print(f'policy on {model.device} (REALM_DEVICE='
+          f'{os.environ.get("REALM_DEVICE", "cpu")})', flush=True)
 
     # Before training, so the learning curve has a baseline. An untrained
     # policy that already solves the task would mean the task is trivial,
@@ -345,7 +367,8 @@ else:
     stopper = ExtraStepStopper(OPTIMAL, threshold=ESR_THRESHOLD,
                                window=ESR_WINDOW,
                                min_per_start=MIN_PER_START,
-                               max_episodes=MAX_EPISODES)
+                               max_episodes=MAX_EPISODES,
+                               report_every=LOG_EVERY)
 
     # Training in stretches, so the greedy policy can be checked where the
     # environment is idle. The stopper ends a stretch when every start's
