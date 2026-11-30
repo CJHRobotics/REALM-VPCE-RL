@@ -67,10 +67,28 @@ class RewardConfig:
     """
 
     goal: float = 1.0
-    # Per step. Small relative to `goal` so the optimum is still to reach the
-    # goal rather than to end the episode quickly by any means -- with a
-    # large step cost and an escapable episode, not moving can beat trying.
-    step: float = -0.01
+    # Per step. Raised from -0.01 on 2026-11-30, because -0.01 did not pay
+    # enough for a shorter route to be worth finding.
+    #
+    # The arithmetic that forced it. Under -0.01 a 16-step optimal route
+    # scores 0.84 and a 41-step one scores 0.59, so the ENTIRE preference
+    # for the optimum is 0.25 against a goal bonus of 1.0 -- and after PPO
+    # normalises advantages, that is swamped by the variance of reaching at
+    # all. The run of 2026-11-30 is what that looks like: start 3 found
+    # exactly its 10-step optimum while start 0 sat at 41 against 16, and
+    # 1000 episodes never cleared the extra-step bar. The agent was not
+    # failing to explore; it was being paid almost nothing to improve.
+    #
+    # At -0.03 that same gap is 0.75, three times the pressure.
+    #
+    # The old comment warned that a large step cost plus an escapable
+    # episode lets not-moving beat trying. Still true, and still not the
+    # case here: an episode ends only at the goal or at the 200-step cap,
+    # so the alternative to reaching is -6.00, against -0.23 for the
+    # 41-step route that prompted this. The margin is enormous. What a
+    # bigger cost does change is the critic's range, which now spans -6 to
+    # +1 rather than -2 to +1.
+    step: float = -0.03
     # Attempting a direction the lidar says is blocked. The robot does not
     # move; without a penalty the agent can stall against a wall for free.
     blocked: float = -0.05

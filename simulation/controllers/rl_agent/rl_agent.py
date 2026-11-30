@@ -22,6 +22,7 @@ without editing anything. They are read once, at the top, and echoed:
     REALM_TELEPORT    1 teleports actions, 0 drives  (1)
     REALM_SHAPING     potential-based distance shaping weight (0 = sparse)
     REALM_TURN        reward per 45 deg of turn, 0 = off      (0)
+    REALM_STEP_COST   reward per step                         (-0.03)
     REALM_SEED        random seed                    (0)
     REALM_RUN_TAG     names the output directory     (derived)
     REALM_EVAL_ONLY   1 to load the saved model and only evaluate
@@ -121,6 +122,9 @@ SHAPING = float(os.environ.get('REALM_SHAPING', 0.0))
 # reversal cost twice a step. See RewardConfig.turn -- it is NOT
 # potential-based, so it changes what the optimal policy is.
 TURN = float(os.environ.get('REALM_TURN', 0.0))
+# Per step. See RewardConfig.step for why the default moved from
+# -0.01 to -0.03; this is here so it can be swept without an edit.
+STEP_COST = float(os.environ.get('REALM_STEP_COST', -0.03))
 SEED = int(os.environ.get('REALM_SEED', 0))
 EVAL_ONLY = os.environ.get('REALM_EVAL_ONLY', '0') == '1'
 MAX_EPISODES = int(os.environ.get('REALM_MAX_EPISODES', 1000))
@@ -135,7 +139,8 @@ OUT_DIR = f'data/vpce/rl_runs/{TAG}'
 os.makedirs(OUT_DIR, exist_ok=True)
 
 print(f'maze={MAZE}  algo={ALGO}  teleport={TELEPORT}  '
-      f'shaping={SHAPING}  turn={TURN}  seed={SEED}', flush=True)
+      f'shaping={SHAPING}  turn={TURN}  step={STEP_COST}  '
+      f'seed={SEED}', flush=True)
 print(f'stop when every start averages under {ESR_THRESHOLD:g} extra steps '
       f'per optimal step\n  over the last {ESR_WINDOW} episodes; '
       f'{MAX_EPISODES} episodes at most, {TIMESTEPS:,} steps as a backstop',
@@ -200,7 +205,7 @@ env = WebotsEnv(
     teleport=TELEPORT,
     start_mode='training',
     start_index=-1,          # random starts: a fixed start can be memorised
-    reward=RewardConfig(shaping=SHAPING, turn=TURN),
+    reward=RewardConfig(shaping=SHAPING, turn=TURN, step=STEP_COST),
 )
 
 from stable_baselines3.common.monitor import Monitor
@@ -222,7 +227,7 @@ with open(f'{OUT_DIR}/config.json', 'w') as f:
                    channels=list(observer.channels), algo=ALGO,
                    step_ceiling=TIMESTEPS, max_steps=MAX_STEPS,
                    teleport=TELEPORT, shaping=SHAPING, turn=TURN,
-                   seed=SEED,
+                   step_cost=STEP_COST, seed=SEED,
                    tag=TAG,
                    # Recorded so a run can be reproduced, and so a sweep
                    # can be checked for having held them constant. The
