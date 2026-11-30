@@ -90,16 +90,21 @@ def test_sbatch_scripts_find_the_repo_from_the_submit_dir():
     /var/spool/slurmd/slurm/_webots_env.sh. The other five job scripts all
     had it right, so the only thing missing was something that checks.
     """
+    # A DIRECTIVE, which is #SBATCH at the start of a line -- not a mention
+    # of one in prose. _webots_env.sh explains why the header string cannot
+    # be a variable, quotes `#SBATCH` doing it, and is sourced rather than
+    # submitted; an unanchored search called that a job script and failed it.
     bad = []
     for path in scripts():
         text = open(path).read()
-        if '#SBATCH' not in text:
+        if not re.search(r'^#SBATCH\s', text, re.MULTILINE):
             continue                    # sourced, or a login-node submitter
         if 'SLURM_SUBMIT_DIR' not in text:
             bad.append(os.path.basename(path))
     assert not bad, ('no SLURM_SUBMIT_DIR fallback in: ' + ', '.join(bad)
                      + ' -- these break under sbatch but not under bash')
-    n = sum(1 for p in scripts() if '#SBATCH' in open(p).read())
+    n = sum(1 for p in scripts()
+            if re.search(r'^#SBATCH\s', open(p).read(), re.MULTILINE))
     return f'{n} sbatch scripts resolve the repo from the submit dir'
 
 

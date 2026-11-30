@@ -64,6 +64,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 #
 # Installed unconditionally and used only when REALM_RENDER=vgl asks for it,
 # so this image still runs the software path exactly as before.
+# The .deb unpacks under /opt/VirtualGL and extends no PATH, so `vglrun` is
+# not a command in an image that has it. The job scripts invoke it by
+# absolute path (vglrun_path() in slurm/_webots_env.sh) and do not depend on
+# this, but a PATH entry means an interactive `singularity shell` finds it
+# too -- and that is where anyone debugging this will look first.
 ARG VGL_VERSION=3.1.1
 RUN apt-get update && apt-get install -y --no-install-recommends \
         libegl1 libgles2 libxtst6 libxv1 \
@@ -92,7 +97,7 @@ RUN wget -q "https://github.com/cyberbotics/webots/releases/download/${WEBOTS_VE
     && rm -f /tmp/webots.deb && rm -rf /var/lib/apt/lists/*
 
 ENV WEBOTS_HOME=/usr/local/webots
-ENV PATH="${WEBOTS_HOME}:${PATH}"
+ENV PATH="${WEBOTS_HOME}:/opt/VirtualGL/bin:${PATH}"
 ENV LD_LIBRARY_PATH="${WEBOTS_HOME}/lib/controller:${LD_LIBRARY_PATH}"
 ENV PYTHONPATH="${WEBOTS_HOME}/lib/controller/python:${PYTHONPATH}"
 

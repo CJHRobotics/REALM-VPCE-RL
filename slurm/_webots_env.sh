@@ -23,6 +23,61 @@
 
 CONDA_ENV_NAME="${CONDA_ENV_NAME:-realm-vpce-rl}"
 
+# THE ONLY CARD THIS REPO SUPPORTS, decided 2026-11-30: the GTX 1080 Ti
+# nodes -- GPU3, GPU4, GPU6, GPU8, GPU9 and GPU22 at the time of writing,
+# which SLURM reports as `gpu:1080Ti:4` and `gpu:1080Ti:8`.
+#
+# The four Webots job scripts ask for it positively, `--gres=gpu:1080Ti:1`,
+# which replaced
+#
+#     --gres=gpu:1 --exclude=GPU1,GPU2,GPU45,GPU46,GPU47,GPU48,GPU49,GPU53
+#
+# An exclusion list has to be edited every time the cluster gains a card,
+# and until then it silently lets a job onto one; and that list's stated
+# reason -- "this one renders through GLX" -- stopped being true when the
+# renderer went to software, so it was excluding the compute-only cards for
+# a property nothing used while leaving the slow nodes in. A GRES TYPE
+# request inverts both failures: a new 1080 Ti node is picked up for free
+# and a new anything-else is kept out for free.
+#
+# It cannot be a variable in those headers. sbatch parses `#SBATCH` lines
+# before any shell runs, so the string is literal in each of the four and
+# this is the runtime half of the pair -- its job is to say so when they
+# disagree, which is what check_card() below is for.
+REALM_CARD_MATCH="${REALM_CARD_MATCH:-1080 Ti}"
+
+# The same card as SLURM spells it, which is NOT the same string. nvidia-smi
+# says "NVIDIA GeForce GTX 1080 Ti"; sinfo says `gpu:1080Ti:4`. One space,
+# and matching the wrong one against the wrong source silently selects
+# nothing. Hence two constants, side by side, rather than one that is subtly
+# wrong half the time.
+REALM_GRES_MATCH="${REALM_GRES_MATCH:-1080Ti}"
+
+# Is this node's card the supported one? REPORTS, never refuses. A job that
+# has reached this point has already been scheduled and has the node; the
+# useful thing is a line in the log saying the measurement is not comparable
+# with the others, not a dead job. (And see the gravestone of gl_info() for
+# what happens when a check here is given authority.)
+check_card() {
+    local name
+    name="$(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null \
+            | head -1 || true)"
+    if [[ -z "$name" ]]; then
+        echo "  card: nvidia-smi reported none"
+        return 0
+    fi
+    if printf '%s' "$name" | grep -qi -- "$REALM_CARD_MATCH"; then
+        echo "  card: $name"
+        return 0
+    fi
+    echo "  card: $name"
+    echo "  WARNING: this repo supports '$REALM_CARD_MATCH' nodes only, and"
+    echo "           timings from this one are not comparable with the rest."
+    echo "           The job scripts ask for --gres=gpu:1080Ti:1; something"
+    echo "           overrode it (a --nodelist, or an sbatch --gres)."
+    return 0
+}
+
 # Which .sif to run, named in one place. Four job scripts each defaulted to
 # "$REPO_DIR/webots_r2025a.sif", so the image this repo runs on was named in
 # four files and pinned in none.
@@ -130,21 +185,50 @@ image_stamp() {
 # Fail here, clearly, rather than inside Webots. A missing interpreter or an
 # unimportable binding surfaces from Webots as a controller that exits
 # immediately with no useful message.
+# WHERE vglrun IS, WHICH IS NOT ON PATH. VirtualGL's .deb unpacks under
+# /opt/VirtualGL and adds nothing to PATH, so `vglrun` is not a command even
+# in an image that contains it. Nothing in container/Dockerfile extended PATH
+# either -- it sets WEBOTS_HOME's bin and no more.
+#
+# That is half of why REALM_RENDER=vgl had never produced a frame, and the
+# half that made it look like a hardware answer: the survey of 2026-11-30
+# came back "no renderer" from six 1080 Ti nodes on driver 530.30.02, which
+# reads as "EGL does not work on this card" and was nothing of the kind. The
+# other half was __GLX_VENDOR_LIBRARY_NAME, fixed in gpu_args().
+#
+# An absolute path rather than a PATH lookup, because the .deb's layout is
+# the thing that is actually stable here. VGL_BIN overrides for an image that
+# puts it somewhere else.
+vglrun_path() {
+    printf '%s' "${VGL_BIN:-/opt/VirtualGL/bin/vglrun}"
+}
+
 preflight() {
     echo "--- preflight: $PYTHON_BIN inside the image ---"
     image_stamp
+    check_card
 
     # vglrun lives in the image, not on the host, and only images built since
     # e9c03ea have it. Without this check REALM_RENDER=vgl fails as a bare
     # exec error from inside singularity, naming neither vglrun nor the image.
+    #
+    # Tests the PATH it will actually be invoked by, not `command -v vglrun`.
+    # That was the old check and it would have failed on a correctly built
+    # image too, because /opt/VirtualGL/bin is not on PATH -- see
+    # vglrun_path() above.
     if [[ "${REALM_RENDER:-software}" == "vgl" ]]; then
-        if "$SINGULARITY" exec "$SIF" sh -c 'command -v vglrun >/dev/null 2>&1'; then
-            echo "  vglrun present"
+        local vgl_bin
+        vgl_bin="$(vglrun_path)"
+        if "$SINGULARITY" exec "$SIF" test -x "$vgl_bin"; then
+            echo "  vglrun present at $vgl_bin"
         else
-            echo "  ERROR: REALM_RENDER=vgl but vglrun is not in $SIF." >&2
-            echo "         That image predates the VirtualGL layer. Build a" >&2
-            echo "         new tag from container/Dockerfile, then:" >&2
+            echo "  ERROR: REALM_RENDER=vgl but no vglrun at $vgl_bin" >&2
+            echo "         inside $(basename "$SIF")." >&2
+            echo "         The r2025a tag predates the VirtualGL layer" >&2
+            echo "         entirely. Build this repo's own image and pull it:" >&2
+            echo "           gh workflow run build-webots-image.yml -f tag=r2025a-rl1" >&2
             echo "           bash container/pull.sh" >&2
+            echo "         VGL_BIN=/path/to/vglrun if it is elsewhere." >&2
             return 1
         fi
     fi
@@ -335,7 +419,7 @@ render_mode() {
             # have no display engine at all and `gpu` cannot ever reach
             # them. RENDER_GLX stays 0 on purpose.
             RENDER_GPU=1
-            VGL=(vglrun -d "${VGL_DEVICE:-egl0}")
+            VGL=("$(vglrun_path)" -d "${VGL_DEVICE:-egl0}")
             ;;
         *)
             echo "ERROR: REALM_RENDER must be 'software', 'gpu' or 'vgl'," \

@@ -53,7 +53,8 @@
 # Usage:
 #   bash slurm/gl_probe.sh                     # here, now
 #   sbatch --nodelist=GPU4 slurm/gl_probe.sh   # one named node
-#   bash slurm/gl_probe.sh --survey            # EVERY GPU NODE, one job each
+#   bash slurm/gl_probe.sh --survey            # EVERY 1080 Ti NODE, one each
+#   ALL_CARDS=1 bash slurm/gl_probe.sh --survey        # every card as well
 #   bash slurm/gl_probe.sh --survey-types      # one node per card type only
 #
 # --survey is the answer to "it has to work on every node", and it means
@@ -92,6 +93,13 @@ set -euo pipefail
 # is how job 649004 died looking for /var/spool/slurmd/slurm/_webots_env.sh.
 REPO_DIR="${SLURM_SUBMIT_DIR:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)}"
 cd "$REPO_DIR"
+
+# Sourced before the survey, which reads REALM_GRES_MATCH from it. This file
+# only defines variables and functions at the top level, so it is safe on a
+# login node; resolve_sif() prints a NOTE, so it stays below the survey's
+# early exit where a login-node run never reaches it.
+# shellcheck disable=SC1091
+source "$REPO_DIR/slurm/_webots_env.sh"
 
 # ------------------------------------------------------------------ survey
 # EVERY GPU NODE, one job each. That is the point: "does EGL rendering work
@@ -132,18 +140,29 @@ if [[ "${1:-}" == "--survey" || "${1:-}" == "--survey-types" ]]; then
     # answer and not a failure either -- it is a job that never runs. The
     # trailing * (unreachable) and ~ (powered down) markers are stripped
     # before matching.
+    # Only the supported card, unless ALL_CARDS=1. This repo runs Webots on
+    # the 1080 Ti nodes and nothing else (REALM_CARD_MATCH in
+    # _webots_env.sh), so probing an A100 answers a question nobody is going
+    # to act on -- and a `vgl` result from a card no job can be scheduled
+    # onto would sit in the table looking like an option.
+    want="$REALM_GRES_MATCH"
+    if [[ "${ALL_CARDS:-0}" == "1" ]]; then want=''; fi
     mapfile -t ROWS < <(sinfo -N -h -o '%N|%G|%T' 2>/dev/null \
-        | awk -F'|' '
+        | awk -F'|' -v want="$want" '
             { gsub(/[*~#$@+]+$/, "", $3) }
             $2 == "" || $2 == "(null)" { next }
+            want != "" && index($2, want) == 0 { next }
             $3 ~ /^(down|drain|drained|draining|fail|failing|unknown|unk|maint|reserved|invalid)/ { next }
             !node_seen[$1]++ { print $1 "|" $2 "|" $3 }
         ' || true)
 
     if [[ ${#ROWS[@]} -eq 0 ]]; then
-        echo "ERROR: sinfo reported no usable node with a GRES." >&2
-        echo "       Everything with a GPU may be down or drained; check:" >&2
+        echo "ERROR: no usable node matching GRES '${want:-any}'." >&2
+        echo "       Those nodes may all be down or drained, or the GRES" >&2
+        echo "       type may be spelled differently now. Check:" >&2
         echo "         sinfo -N -o '%N %G %T'" >&2
+        echo "       REALM_GRES_MATCH=<type> to change it, ALL_CARDS=1 to" >&2
+        echo "       probe every card." >&2
         exit 1
     fi
 
@@ -172,7 +191,12 @@ if [[ "${1:-}" == "--survey" || "${1:-}" == "--survey-types" ]]; then
         echo "sample, not a survey -- driver version and the EGL vendor JSON"
         echo "are per node. Use --survey for every node."
     else
-        echo "Submitting one probe per GPU NODE (${#TARGETS[@]})."
+        echo "Submitting one probe per GPU NODE (${#TARGETS[@]}),"
+        if [[ -n "$want" ]]; then
+            echo "restricted to GRES matching '$want' -- ALL_CARDS=1 for every card."
+        else
+            echo "every card (ALL_CARDS=1)."
+        fi
     fi
     echo "Each is 4 cpus / 8G / 1 gpu / 10 min, and queues for its own node."
     echo
@@ -197,18 +221,16 @@ if [[ "${1:-}" == "--survey" || "${1:-}" == "--survey-types" ]]; then
     echo "$ok of ${#TARGETS[@]} submitted."
     echo
     echo "When they land, the table -- one row per node:"
-    echo "  grep -h VGL-RESULT slurm/logs/glprobe-*.out | sort -u"
+    echo "  grep -h '^VGL-RESULT' slurm/logs/glprobe-*.out | sort -u"
     echo
     echo "A row whose renderer names the card is a node where Webots can"
     echo "render on the GPU with no root. A row saying llvmpipe is a node"
     echo "where software rendering is all there is. Nodes missing from the"
     echo "table either have not run yet or failed before section 4 --"
-    echo "  grep -l 'VGL-RESULT' slurm/logs/glprobe-*.out   to see which did."
+    echo "  grep -l '^VGL-RESULT' slurm/logs/glprobe-*.out   to see which did."
     exit 0
 fi
 
-# shellcheck disable=SC1091
-source "$REPO_DIR/slurm/_webots_env.sh"
 resolve_sif
 
 SINGULARITY="${SINGULARITY:-/apps/singularity/bin/singularity}"
@@ -253,6 +275,9 @@ echo "GL entries in /.singularity.d/libs (expected: many, and harmless):"
 "$SINGULARITY" exec --nv "$SIF" \
     sh -c 'ls /.singularity.d/libs 2>/dev/null | grep -ciE "^lib(GL|EGL|GLES|OpenGL)" || echo 0' \
     2>/dev/null | sed 's/^/  /' || echo "  (could not list)"
+echo "  vglrun in the image (vgl needs it, and the r2025a tag has none):"
+"$SINGULARITY" exec "$SIF" sh -c "test -x '$(vglrun_path)' && echo '    yes, at $(vglrun_path)' || echo '    NO -- this image predates the VirtualGL layer'" \
+    2>/dev/null || echo "    (could not check)"
 echo "  libEGL_nvidia.so.0 present (vgl needs it):"
 "$SINGULARITY" exec --nv "$SIF" \
     sh -c 'test -e /.singularity.d/libs/libEGL_nvidia.so.0 && echo "    yes" || echo "    NO -- vgl cannot work on this node"' \
@@ -300,6 +325,20 @@ done
 # pass -- including the EGL vendor JSON bind, which --nv does not do.
 echo
 echo "--- 4. GPU rendering through EGL (REALM_RENDER=vgl) ----------------"
+VGLBIN="$(vglrun_path)"
+if ! "$SINGULARITY" exec "$SIF" test -x "$VGLBIN" 2>/dev/null; then
+    # SKIPPED, not NONE. The survey of 2026-11-30 returned "no renderer"
+    # from six 1080 Ti nodes and it read like a hardware answer; it was this
+    # image having no VirtualGL in it. The table must not be able to say
+    # that again.
+    echo "  SKIPPED: no vglrun at $VGLBIN in $(basename "$SIF")."
+    echo "           That image predates the VirtualGL layer, so this says"
+    echo "           NOTHING about the card. Build this repo's image and pull:"
+    echo "             gh workflow run build-webots-image.yml -f tag=r2025a-rl1"
+    echo "             bash container/pull.sh"
+    echo
+    echo "VGL-RESULT  $NODE | $DRIVER | $CARD | SKIPPED -- no vglrun in $(basename "$SIF")"
+else
 (
     set +e
     export REALM_RENDER=vgl REALM_DEVICE="${REALM_DEVICE:-cpu}"
@@ -314,7 +353,7 @@ echo "--- 4. GPU rendering through EGL (REALM_RENDER=vgl) ----------------"
         "${VGL[@]+"${VGL[@]}"}" \
         sh -c 'glxinfo -B 2>&1' 2>&1)"
     printf '%s\n' "$OUT" \
-        | grep -iE "direct rendering|renderer string|vendor string|Device:|error|cannot|fail" \
+        | grep -iE "direct rendering|renderer string|vendor string|Device:|error|cannot|fail|not found|No such file|Permission denied|denied" \
         | head -12 | sed 's/^/    /'
     REND="$(printf '%s' "$OUT" | sed -n 's/.*[Rr]enderer string: *//p' | head -1)"
     if [[ -z "$REND" ]]; then
@@ -322,8 +361,11 @@ echo "--- 4. GPU rendering through EGL (REALM_RENDER=vgl) ----------------"
     fi
     echo
     # One line, one marker, so --survey can grep a table out of N logs.
-    echo "  VGL-RESULT  $NODE | $DRIVER | $CARD | $REND"
+    # Unindented, and collected with a ^ anchor, so the "how to read it"
+    # text below can quote the grep command without the grep finding itself.
+    echo "VGL-RESULT  $NODE | $DRIVER | $CARD | $REND"
 )
+fi
 
 echo
 echo "===================================================================="
@@ -346,5 +388,5 @@ echo "  section 3 differs with and without --nv would be news."
 echo
 echo "  Run it everywhere, not here:  bash slurm/gl_probe.sh --survey"
 echo "  Then the table, one row per card type:"
-echo "    grep -h VGL-RESULT slurm/logs/glprobe-*.out"
+echo "    grep -h '^VGL-RESULT' slurm/logs/glprobe-*.out"
 echo "===================================================================="

@@ -24,25 +24,31 @@
 #SBATCH --nodes=1
 #SBATCH --cpus-per-task=32
 #SBATCH --mem=32G
-#SBATCH --gres=gpu:1
-#SBATCH --exclude=GPU1,GPU2,GPU45,GPU46,GPU47,GPU48,GPU49,GPU53
+#SBATCH --gres=gpu:1080Ti:1
 #SBATCH --output=slurm/logs/%x-%j.out
 #SBATCH --error=slurm/logs/%x-%j.err
 #SBATCH --mail-type=END,FAIL
 #SBATCH --mail-user=chamilton4@usf.edu
 #
-# Any GPU, EXCEPT the compute-only ones. Webots renders through GLX, and a
-# card with no display engine cannot provide it: on an A100, nvidia-smi lists
-# the device but glxinfo reports "Vendor: Mesa", libglvnd finds no usable
-# NVIDIA GLX, and rendering drops to llvmpipe at 15-158 ms per step against
-# 2.1 ms. Confirmed working: 1080 Ti, A40. Confirmed broken: A100.
+# ONE CARD: the GTX 1080 Ti nodes, asked for positively with
+# --gres=gpu:1080Ti:1 (GPU3, GPU4, GPU6, GPU8, GPU9, GPU22 today). See
+# REALM_CARD_MATCH in slurm/_webots_env.sh for the reasoning; preflight()
+# prints the card the job actually got.
 #
-# Excluded nodes are those whose cards are all compute-only -- A100 (GPU1,
-# GPU2, GPU45, GPU46, GPU47, GPU49), H100 (GPU48) and L40S (GPU49, GPU53).
-# Excluding by node rather than pinning a GRES type keeps every usable card
-# in play, which matters because pinning one type queues behind those nodes
-# for no benefit -- the render asks almost nothing of the card, only that it
-# have a display engine.
+# This replaced `--gres=gpu:1` plus an --exclude list of the compute-only
+# cards. That list had to be edited every time the cluster gained a card and
+# silently admitted the job until it was, and its stated reason -- Webots
+# renders through GLX and a card with no display engine cannot provide it --
+# stopped being the operative one when the renderer went to software: since
+# then EVERY card rendered through llvmpipe, so the list was excluding the
+# A100s for a property nothing used while leaving the slow nodes in.
+#
+# The display-engine measurement is still true and still worth keeping: on an
+# A100 nvidia-smi lists the device, glxinfo reports "Vendor: Mesa", libglvnd
+# finds no usable NVIDIA GLX, and rendering drops to llvmpipe at 15-158 ms
+# per step against 2.1 ms. Confirmed working: 1080 Ti, A40. Confirmed broken:
+# A100. It is why hardware GLX cannot be the generalised path -- see
+# container/README.md -- and no longer why these nodes are chosen.
 #
 # Verify the list against the cluster before trusting it:
 #   sinfo -o "%N %G" | sort -u
@@ -66,7 +72,7 @@
 # behind the named nodes for no gain here, since a 224x224 render asks
 # almost nothing of the card.
 #
-# The node exclusions are the guard; there is no renderer check, after one
+# The --gres type is the guard; there is no renderer check, after one
 # 12-minute arena silently become a ten-hour one.
 #
 # Memory: ~241k rows x 7,364 float32 features is ~7.1 GB held live, plus the

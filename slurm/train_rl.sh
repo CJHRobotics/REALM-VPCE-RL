@@ -109,21 +109,29 @@
 # back slow. It is not the default because it holds a whole GPU node and
 # queues accordingly, and most runs do not need it.
 #SBATCH --mem=32G
-#SBATCH --gres=gpu:1
-#SBATCH --exclude=GPU1,GPU2,GPU45,GPU46,GPU47,GPU48,GPU49,GPU53
+#SBATCH --gres=gpu:1080Ti:1
 #SBATCH --output=slurm/logs/%x-%j.out
 #SBATCH --error=slurm/logs/%x-%j.err
 #SBATCH --mail-type=END,FAIL
 #SBATCH --mail-user=chamilton4@usf.edu
 #
-# The exclusions are BACK, unlike fit_place_fields.sh. That job did matrix
-# arithmetic and wanted the compute-only cards; this one renders through
-# GLX, and a card with no display engine cannot provide it -- an A100, H100
-# or L40S drops to llvmpipe at 15-158 ms per render against 2.1 ms. At eight
-# renders per environment step that is the difference between a run and a
-# timeout. The exclusion is the whole guard now: there is no pre-flight
-# renderer check, because the one there used to be caused more software
-# rendering than it ever reported.
+# ONE CARD: --gres=gpu:1080Ti:1, the six 1080 Ti nodes. fit_place_fields.sh
+# deliberately does NOT do this -- it is matrix arithmetic and wants the
+# compute-only cards -- but every job with Webots in it asks for this one
+# type now, so a sweep's timings are comparable across its arms by
+# construction instead of by luck in what the queue handed over.
+#
+# It replaced `--gres=gpu:1` with an --exclude list of the compute-only
+# cards, whose stated reason was that "this one renders through GLX". It
+# does not; it renders in software, and has since the renderer changed. So
+# the list was keeping the job off the A100s for a property nothing used,
+# while leaving the slow Xeon nodes -- the ones that actually cost 10x -- in
+# play. See REALM_CARD_MATCH in slurm/_webots_env.sh.
+#
+# There is still no pre-flight renderer check, and that is separate: the one
+# there used to be caused more software rendering than it ever reported.
+# preflight() prints the card and warns if it is not a 1080 Ti; it cannot
+# stop the job.
 #
 # Time. Per step: 8 renders, 8 HOG extractions, a teleport and the sensor
 # steps around it. Call it 50-100 ms with hardware GL, so 100k steps is

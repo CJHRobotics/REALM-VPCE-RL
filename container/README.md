@@ -537,7 +537,7 @@ it still says llvmpipe, EGL is not usable on that card.
 
 ```bash
 bash slurm/gl_probe.sh --survey                  # one job per GPU node
-grep -h VGL-RESULT slurm/logs/glprobe-*.out | sort -u
+grep -h '^VGL-RESULT' slurm/logs/glprobe-*.out | sort -u
 ```
 
 ```
@@ -609,6 +609,86 @@ GL, the CUDA memory with it.
 
 ---
 
+## One card: the GTX 1080 Ti nodes, 2026-11-30
+
+Every job with Webots in it now asks for `--gres=gpu:1080Ti:1` — GPU3, GPU4,
+GPU6, GPU8, GPU9 and GPU22, which SLURM reports as `gpu:1080Ti:4` and
+`gpu:1080Ti:8`. `fit_place_fields.sh` deliberately does not: it is one large
+matrix product, never opens a GL context, and the compute-only cards are the
+best nodes for it.
+
+This replaced `--gres=gpu:1` plus
+
+```
+--exclude=GPU1,GPU2,GPU45,GPU46,GPU47,GPU48,GPU49,GPU53
+```
+
+and the swap is worth recording, because the exclusion list was wrong in both
+directions by the end. Its stated reason was that Webots renders through GLX
+and a card with no display engine cannot provide it — true, and measured: on
+an A100 `nvidia-smi` lists the device, `glxinfo` reports `Vendor: Mesa`, and
+rendering drops to llvmpipe. But once the renderer went to software, *every*
+card rendered through llvmpipe, so the list was keeping jobs off the A100s
+for a property nothing used, while leaving in the slow Xeon nodes that
+actually cost 10x. It also had to be edited by hand whenever the cluster
+gained a card, and silently admitted jobs until someone did.
+
+A GRES type request inverts both failures: a new 1080 Ti node is picked up
+for free, a new anything-else is kept out for free. And it makes a sweep's
+arms comparable by construction rather than by luck in what the queue handed
+over, which matters more than queue time for a measurement.
+
+It cannot be a variable. `sbatch` parses `#SBATCH` lines before any shell
+runs, so the string is literal in each of the four scripts, and
+`REALM_CARD_MATCH` in `slurm/_webots_env.sh` is the runtime half of the pair:
+`preflight()` prints the card the job actually got and warns when it is not a
+1080 Ti. It warns and does not refuse — a job that has reached the preflight
+already holds the node, and the useful output is a line saying the timings
+are not comparable, not a dead job. (See the gravestone of `gl_info()` for
+what a check with authority costs here.)
+
+`SLURM`'s spelling and `nvidia-smi`'s differ — `1080Ti` against `NVIDIA
+GeForce GTX 1080 Ti` — so there are two constants side by side rather than
+one that is subtly wrong half the time. `gl_probe.sh --survey` uses the
+first, and surveys only these nodes unless `ALL_CARDS=1`.
+
+### Why the survey came back empty, and it was not the cards
+
+The first survey returned, from all six nodes, driver 530.30.02:
+
+```
+VGL-RESULT  GPU22 | 530.30.02 | NVIDIA GeForce GTX 1080 Ti | NONE -- vglrun produced no renderer
+```
+
+That reads like a hardware verdict. It was not. Two stacked bugs, neither
+about the card:
+
+1. **The image has no VirtualGL.** Every one of those logs opens with `NOTE:
+   webots_r2025a-rl1.sif is not here; using webots_r2025a.sif` — the
+   place-field paper's image, which predates the VirtualGL layer entirely.
+   The `vgl` documentation in `_webots_env.sh` had warned about exactly this
+   ("NEEDS AN IMAGE BUILT SINCE e9c03ea") and the probe did not check it.
+2. **`vglrun` is not on `PATH` even in an image that has it.** VirtualGL's
+   `.deb` unpacks under `/opt/VirtualGL` and extends no `PATH`, and the
+   Dockerfile only ever added `$WEBOTS_HOME`. So `vglrun` was never a
+   command, and `preflight()`'s `command -v vglrun` check would have failed
+   on a correctly built image too.
+
+Both fixed: `vglrun_path()` resolves `/opt/VirtualGL/bin/vglrun` by absolute
+path (`VGL_BIN` overrides), the Dockerfile adds it to `PATH` so an
+interactive `singularity shell` finds it as well, and the probe now reports
+`SKIPPED -- no vglrun in <image>` instead of `NONE`. A missing binary is not
+a verdict about a card, and the table must not be able to say otherwise.
+
+**So the pending step is the image**, which has been pending since the
+package was split:
+
+```bash
+gh workflow run build-webots-image.yml -f tag=r2025a-rl1
+bash container/pull.sh
+bash slurm/gl_probe.sh --survey
+```
+
 ## Where things stand
 
 **Done:** image builds and deploys; Webots runs headless on a compute node
@@ -666,16 +746,10 @@ said all of the following was outstanding:
   one node under `--exclusive`, identical but for `REALM_DEVICE`. Until it is
   run, training stays on `cpu` and `train_rl.sh` warns if asked otherwise.
   See "It was not 'no worse'" above.
-- **Reconcile `train_rl.sh`'s SLURM header with software rendering.** It asks
-  for `--gres=gpu:1` and excludes `GPU1,GPU2,GPU45,...` on the stated grounds
-  that "this one renders through GLX". It does not — it renders in software by
-  default. So the exclusion of the compute-only cards is buying nothing and
-  costing queue time, while the `--gres` holds a card that, until 2026-11-30,
-  nothing in the container could even see. Both want revisiting now that
-  `REALM_DEVICE=cuda` works, and in opposite directions.
-- **`REALM_RENDER=vgl` has never run on the cluster.** The image carries
-  VirtualGL and `preflight()` now refuses the mode on an image that does not,
-  rather than failing as a bare exec error. Nothing beyond that is known.
+- **`REALM_RENDER=vgl` has never produced a frame**, and the survey of
+  2026-11-30 did not change that — it ran against an image with no VirtualGL
+  in it. See "One card" below. Two bugs are fixed and neither is confirmed
+  fixed: nothing has rendered on a GPU here yet.
 - **RL: extern controllers.** `realm_tools/rl_lib/webots_env.py` is
   implemented and runs one env per Webots.
   Build it **extern-controller-first** (`WEBOTS_CONTROLLER_URL` +
