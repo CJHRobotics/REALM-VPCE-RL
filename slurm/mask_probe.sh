@@ -63,11 +63,13 @@ REPO_DIR="${SLURM_SUBMIT_DIR:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && 
 cd "$REPO_DIR"
 mkdir -p slurm/logs data/vpce/mask_probe
 
-SIF="${WEBOTS_SIF:-$REPO_DIR/webots_r2025a.sif}"
 SINGULARITY=/apps/singularity/bin/singularity
 
 # shellcheck disable=SC1091
 source "$REPO_DIR/slurm/_webots_env.sh"
+# Names the .sif from container/image.env, the same file
+# container/pull.sh reads. WEBOTS_SIF still overrides it.
+resolve_sif
 resolve_python
 container_binds || exit 1
 
@@ -118,6 +120,11 @@ echo "Motion  : drive=${REALM_DRIVE:-0}  (0 = teleport, as trained)"
 # Provenance: a dataset collected under one renderer is not comparable
 # with one collected under the other, and the log is the only record.
 echo "Render  : ${REALM_RENDER:-software}${VGL[0]:+   (${VGL[*]})}"
+# What the policy network runs on, which is a SEPARATE question from what
+# draws -- see gpu_args() in _webots_env.sh. "driver" says whether --nv was
+# passed at all, because torch seeing no card while REALM_DEVICE=cuda is the
+# exact failure this pair of lines exists to make visible.
+echo "Device  : ${REALM_DEVICE:-cpu}   driver ${GPU_ARGS[0]:-not bound}"
 echo "Webots  : extra flags [${WEBOTS_EXTRA[*]:-none}]"
 echo "Started : $(date -Is)"
 echo "Git     : $(git rev-parse --short HEAD 2>/dev/null || echo 'no git')"

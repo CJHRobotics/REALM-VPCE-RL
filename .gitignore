@@ -253,6 +253,16 @@ venv-vpce-rl/
 
 # Webots Stuff
 *.wbproj
+
+# The Singularity image. ~430 MB, pulled onto GAIVI by container/pull.sh and
+# named after its tag (webots_<tag>.sif), so several can sit side by side
+# while two renderers are compared. It was never ignored in either repo: the
+# file sits at the repo root on the cluster, and GitHub rejects a push over
+# 100 MB, so one `git add -A` there ended in a rejected push with a 430 MB
+# blob already in the history. The image is a BUILD PRODUCT -- it comes from
+# container/Dockerfile via the build-webots-image workflow, and the two lines
+# that identify it are tracked in container/image.env.
+*.sif
 # SLURM job logs — job output, not source. The DIRECTORY is tracked (via
 # .gitkeep) while its contents are not: SBATCH --output=slurm/logs/%x-%j.out
 # is opened by slurm BEFORE the job script runs, so a fresh clone without

@@ -42,10 +42,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libxcb-shape0 libxcb-sync1 libxcb-xfixes0 libxcb-glx0 libxcb-util1 \
         libdbus-1-3 libnss3 libasound2 \
         locales \
+        procps psmisc \
     && rm -rf /var/lib/apt/lists/*
 
-# Qt warns and falls back when the locale is plain "C"; set a UTF-8 one so
-# the logs stay clean and string handling is predictable.
 # VirtualGL, for the headless-with-a-GPU path.
 #
 # xvfb-run alone cannot reach the GPU: Xvfb is a software X server with no
@@ -74,6 +73,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -f /tmp/virtualgl.deb \
     && rm -rf /var/lib/apt/lists/*
 
+# Qt warns and falls back when the locale is plain "C"; set a UTF-8 one so
+# the logs stay clean and string handling is predictable.
 ENV LANG=C.UTF-8
 ENV LC_ALL=C.UTF-8
 
@@ -101,5 +102,55 @@ ENV LIBGL_ALWAYS_SOFTWARE=1
 ENV GALLIUM_DRIVER=llvmpipe
 ENV QT_X11_NO_MITSHM=1
 ENV WEBOTS_DISABLE_SAVE_SCREEN_PERSPECTIVE_ON_CLOSE=true
+
+# --- bind points ---------------------------------------------------------
+#
+# Singularity binds a host path ONTO a path that must already exist in the
+# image. A read-only .sif can only invent a missing one if the node's
+# singularity has overlay support, and GAIVI's is 3.6.3 (2020) -- so a bind
+# whose destination is absent is a coin toss that fails as "destination is
+# not available", which reads like a permissions problem and is not one.
+#
+# Two are needed by scripts already in this repo:
+#
+#   /usr/share/glvnd/egl_vendor.d   render_mode() binds the host's EGL vendor
+#                                   JSON here under REALM_RENDER=vgl, because
+#                                   --nv binds libraries and not this.
+#   /apps                           where GAIVI keeps anaconda3. Only used
+#                                   when the resolved interpreter lives
+#                                   outside $HOME, $PWD and /tmp -- see
+#                                   container_binds() -- but it costs an
+#                                   empty directory to make that work.
+#
+# Add to this list rather than discovering the failure in a job log.
+RUN mkdir -p /usr/share/glvnd/egl_vendor.d /apps
+
+# --- what image is this? -------------------------------------------------
+#
+# The .sif is pulled by hand, and reusing a tag can hand back cached layers,
+# so "which image ran" used to be answerable only by inference -- which cost
+# one confused debugging round already (see container/README.md, "The stale
+# image trap"). The stamp makes it a fact: preflight() in slurm/_webots_env.sh
+# cats this file, so every job log names the image that actually ran.
+#
+# The build args come from .github/workflows/build-webots-image.yml. A local
+# `docker build` with none of them produces "unknown", which is itself
+# informative -- it means the image did not come from the workflow.
+ARG IMAGE_TAG=unknown
+ARG GIT_SHA=unknown
+ARG BUILD_DATE=unknown
+RUN printf '{"tag":"%s","commit":"%s","built":"%s","webots":"%s","virtualgl":"%s","python":"%s","repo":"REALM-VPCE-RL"}\n' \
+        "${IMAGE_TAG}" "${GIT_SHA}" "${BUILD_DATE}" \
+        "${WEBOTS_VERSION}" "${VGL_VERSION}" \
+        "$(python3.11 -c 'import sys; print(".".join(map(str, sys.version_info[:3])))')" \
+        > /etc/realm-image.json \
+    && cat /etc/realm-image.json
+
+LABEL org.opencontainers.image.title="REALM-VPCE-RL Webots runtime" \
+      org.opencontainers.image.description="Webots R2025a, Python 3.11, Mesa llvmpipe and VirtualGL, for headless RL on GAIVI. Carries no Python packages: those come from a conda environment on the host." \
+      org.opencontainers.image.source="https://github.com/CJHRobotics/REALM-VPCE-RL" \
+      org.opencontainers.image.revision="${GIT_SHA}" \
+      org.opencontainers.image.version="${IMAGE_TAG}" \
+      org.opencontainers.image.created="${BUILD_DATE}"
 
 CMD ["/bin/bash"]

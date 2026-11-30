@@ -1,14 +1,24 @@
 # Webots on GAIVI — container setup and status
 
-Status as of **2026-11-18**. Webots R2025a runs headless on GAIVI compute
-nodes, and batch data collection runs there against the real VPCE arenas —
-see the measured timings under "Using the GPUs" below. RL training on the
-cluster is **not** wired up: the `WebotsEnv` skeleton is still a stub.
+Status as of **2026-11-30**. Webots R2025a runs headless on GAIVI compute
+nodes, batch data collection runs there against the real VPCE arenas, and RL
+training runs and converges — in software rendering, on CPU, at about 103 ms
+per environment step.
 
-The sections below carry two dates on purpose. The container facts, the
+Two things changed on 2026-11-30, both of them configuration this repo had
+inherited from REALM-VPCE and outgrown:
+
+- **This repo has its own image.** It pushes `realm-webots-rl`, not
+  `realm-webots`. See "Two images, two papers" below.
+- **Binding the GPU driver and rendering on the GPU are no longer the same
+  switch**, which is why `REALM_DEVICE=cuda` never worked inside the
+  container. See "The GPU is two questions" below.
+
+The sections below carry their dates on purpose. The container facts, the
 problems hit and fixed, and the smoke-test results are the original
-2026-08-24 record and still hold. Anything about what is done or not done
-was corrected on 2026-11-18, when this repo was forked for the RL work.
+2026-08-24 record and still hold. What is done or not done was corrected on
+2026-11-18, when this repo was forked for the RL work, and again on
+2026-11-30.
 
 This exists to set up **reinforcement learning**, which needs many
 simulator instances running for a long time. Batch data collection was the
@@ -49,13 +59,34 @@ where we do have root — and the result is shipped through a registry.
 container/Dockerfile
       │  GitHub Actions: x86_64 runner, root, runs the RUN steps
       ▼
-ghcr.io/cjhrobotics/realm-webots:r2025a
-      │  singularity pull   ← no privileges needed
+ghcr.io/cjhrobotics/realm-webots-rl:<tag>        ← tag from container/image.env
+      │  bash container/pull.sh   (singularity pull, no privileges needed)
       ▼
-/home/c/chamilton4/REALM-VPCE/webots_r2025a.sif   (429 MB, read-only)
+~/REALM-VPCE-RL/webots_<tag>.sif                 (~430 MB, read-only)
 ```
 
 Building on the Mac is not an option: it is arm64, GAIVI is x86_64.
+
+### Two images, two papers
+
+Until 2026-11-30 this repo's workflow was a byte-for-byte copy of
+REALM-VPCE's: same package (`realm-webots`), same default tag (`r2025a`).
+The Dockerfiles had already diverged by a whole VirtualGL layer. One run of
+**build-webots-image** from here at the default tag would have replaced the
+image the place-field paper's datasets were rendered with, and nothing
+anywhere would have reported it.
+
+That is the same accident `PROTECTED_ENVS=realm-vpce` exists to prevent on
+the conda side — one repo's upgrade silently changing the environment another
+paper's results came from — and it gets the same answer: a separate name.
+
+| repo | package | its images |
+|---|---|---|
+| REALM-VPCE | `ghcr.io/cjhrobotics/realm-webots` | `r2025a` — what every place-field dataset was rendered with |
+| REALM-VPCE-RL | `ghcr.io/cjhrobotics/realm-webots-rl` | `r2025a-rl1` and on |
+
+The workflow refuses the tags `r2025a` and `latest` outright, so a hurried
+run cannot reach for the other paper's image by muscle memory.
 
 ### Rendering: software, on purpose
 
@@ -74,8 +105,10 @@ parallel envs) than for one collection run.
 
 | file | what it is |
 |---|---|
-| `container/Dockerfile` | the image recipe: Ubuntu 22.04, Python 3.11 (deadsnakes), Xvfb, Mesa, Webots R2025a `.deb` |
-| `.github/workflows/build-webots-image.yml` | builds it on Actions, pushes to GHCR; manual trigger only |
+| `container/Dockerfile` | the image recipe: Ubuntu 22.04, Python 3.11 (deadsnakes), Xvfb, Mesa, VirtualGL, Webots R2025a `.deb` |
+| `container/image.env` | the package and the tag — the ONE place either is named. Read by `pull.sh` and by `resolve_sif()` in `slurm/_webots_env.sh`, so what is pulled and what is run cannot drift |
+| `container/pull.sh` | pulls that tag onto GAIVI, clears the cache first, and prints the stamp out of what arrived |
+| `.github/workflows/build-webots-image.yml` | builds it on Actions, pushes to GHCR; manual trigger only; stamps the image with tag, commit and date |
 | `slurm/render_check.sh` | staged headless render check — is the renderer producing images? Replaced `webots_smoke.sh`, whose results are recorded below |
 
 The REALM repo and its venv deliberately stay **outside** the image and are
@@ -88,21 +121,29 @@ Editing code never means rebuilding the image.
 
 1. Edit `container/Dockerfile`, commit, push.
 2. GitHub → Actions → `build-webots-image` → Run workflow. **Use a new tag**
-   (`r2025a-2`, ...) rather than reusing one — see the stale-image trap
-   below. ~10-15 min. Free: the repo is public.
-3. First time only: repo → Packages → `realm-webots` → visibility **public**,
-   or the pull needs credentials on GAIVI.
-4. On GAIVI:
+   (`r2025a-rl2`, ...) rather than reusing one — see the stale-image trap
+   below. ~10-15 min. Free: the repo is public. The workflow refuses
+   `r2025a` and `latest`, and warns if the tag is not the one
+   `container/image.env` pins.
+3. First time only: repo → Packages → `realm-webots-rl` → visibility
+   **public**, or the pull needs credentials on GAIVI.
+4. Bump `REALM_IMAGE_TAG` in `container/image.env` to the tag you built,
+   commit it. That is what makes the jobs use it.
+5. On GAIVI:
 
 ```bash
-export SINGULARITY_CACHEDIR=/home/c/chamilton4/.sing-cache
-singularity pull webots_r2025a.sif docker://ghcr.io/cjhrobotics/realm-webots:<tag>
+bash container/pull.sh
 ```
 
-5. Verify and smoke test:
+It reads the tag from `image.env`, clears the blob cache, pulls to
+`webots_<tag>.sif`, and prints the stamp. **Check the commit it prints
+against the one you built** — if it is older, the registry served something
+stale and nothing downstream will say so.
+
+6. Verify it before spending a long run on it:
 
 ```bash
-sbatch slurm/render_check.sh
+EMAIL_TO=you@usf.edu sbatch slurm/render_check.sh circ_lm8_r3
 ```
 
 ### The stale-image trap
@@ -112,16 +153,32 @@ silently give you the **old** image. This cost us one confused debugging
 round. Either use a fresh tag each build, or clear both artifacts:
 
 ```bash
-rm -f webots_r2025a.sif && rm -rf /home/c/chamilton4/.sing-cache
+rm -f webots_<tag>.sif && rm -rf ~/.sing-cache
 ```
 
-The retired `webots_smoke.sh` printed the image's Qt xcb packages at stage
-1b specifically so a stale image was visible at a glance in the log.
-`render_check.sh` does not, so a fresh tag is now the only guard — or check
-by hand:
+`container/pull.sh` does both, which is why it exists.
+
+### The stamp, which answers it properly
+
+The retired `webots_smoke.sh` printed the image's Qt xcb packages at stage 1b
+specifically so a stale image was visible at a glance in the log.
+`render_check.sh` never did, which left a fresh tag as the only guard — and a
+guard you have to remember is not one.
+
+Every image built since 2026-11-30 carries `/etc/realm-image.json`:
+
+```json
+{"tag":"r2025a-rl1","commit":"2eb8407...","built":"2026-11-30T17:04:11Z",
+ "webots":"R2025a","virtualgl":"3.1.1","python":"3.11.15","repo":"REALM-VPCE-RL"}
+```
+
+`preflight()` in `slurm/_webots_env.sh` cats it, so **every job log names the
+image that actually ran** — tag, commit and build date — with nothing to
+remember. An image built before the stamp prints `image stamp: NONE`, which
+is itself the answer.
 
 ```bash
-singularity exec webots_r2025a.sif dpkg -l | grep xcb-cursor
+singularity exec webots_<tag>.sif cat /etc/realm-image.json
 ```
 
 ---
@@ -248,18 +305,27 @@ present.
 The image now installs VirtualGL, and `render_mode()` in
 `slurm/_webots_env.sh` selects the path:
 
-| `REALM_RENDER` | what runs | GPU |
-|---|---|---|
-| `software` (default) | Mesa llvmpipe in the image | not bound |
-| `vgl` | `vglrun -d egl0 webots` | `--nv`, software-GL pins overridden |
+(The two-row table that was here listed only `software` and `vgl`. It
+predates `REALM_RENDER=gpu` and the driver split — the full matrix is in
+"The GPU is two questions" below.)
 
 To try it:
 
-1. Run the **build-webots-image** workflow with tag `r2025a-vgl`. A new tag,
-   not `r2025a`, so the place-field repo keeps pulling the image its
-   datasets were made with.
-2. `singularity pull webots_r2025a_vgl.sif docker://ghcr.io/cjhrobotics/realm-webots:r2025a-vgl`
-3. `WEBOTS_SIF=$PWD/webots_r2025a_vgl.sif REALM_RENDER=vgl EMAIL_TO=... sbatch slurm/render_check.sh circ_lm8_r3`
+1. Run the **build-webots-image** workflow with a new tag, e.g.
+   `r2025a-rl-vgl`. A new tag, never a reused one, and on
+   `realm-webots-rl` — the place-field repo keeps pulling its own package.
+2. Pull it beside the current image rather than over it, so the software
+   baseline it has to be compared against stays on disk:
+
+```bash
+REALM_IMAGE_TAG=r2025a-rl-vgl bash container/pull.sh
+```
+
+3. `WEBOTS_SIF=$PWD/webots_r2025a-rl-vgl.sif REALM_RENDER=vgl EMAIL_TO=... sbatch slurm/render_check.sh circ_lm8_r3`
+
+   `preflight()` checks for `vglrun` inside that image first, so an image
+   without the VirtualGL layer fails with a line that says so instead of a
+   bare exec error from inside singularity.
 
 Read the render check's own numbers, not the absence of an error: **ms per
 capture against the software run, and pixel std beside it**. A path that
@@ -304,6 +370,67 @@ treated as a property of the cluster until it stopped reproducing. Both
 deserved a date and a job number attached, which is why this section has
 them.
 
+### The GPU is two questions, 2026-11-30
+
+Everything above argues about one switch: does this job use the GPU. There
+were always two questions inside it, and conflating them is why
+`REALM_DEVICE=cuda` has never worked inside the container.
+
+`--nv` is what binds `libcuda.so.1`, `libnvidia-ml` and `nvidia-smi` from the
+host. The image carries none of them, so without `--nv` there is no CUDA in
+the container at all, whatever `REALM_DEVICE` says. And `gpu_args()` returned
+an empty array unless `USE_GPU=1`, which only `REALM_RENDER=gpu`/`vgl` set —
+so the only way to get a driver was to **also** flip GL to the NVIDIA vendor,
+which is the configuration that dies in one second with *FATAL: Webots could
+not initialize the rendering system* (job 637598, GPU4).
+
+The choice on offer was therefore: CUDA with a Webots that will not start, or
+a Webots that starts with no CUDA. Every training run so far took the second
+one — requesting `--gres=gpu:1`, holding a card, and training on CPU beside
+it.
+
+They are separate now:
+
+| `REALM_RENDER` | `REALM_DEVICE` | `--nv` | GL overrides | what happens |
+|---|---|---|---|---|
+| `software` (default) | `cpu` (default) | no | no | exactly the path every dataset was collected with |
+| `software` | `cuda` | **yes** | **no** | llvmpipe draws, torch gets the card |
+| `gpu` | either | yes | yes | the 2026-11-24 configuration |
+| `vgl` | either | yes | yes, + `vglrun -d egl0` | VirtualGL, still untested on the cluster |
+
+Under `software` + `cuda` the image's build-time `LIBGL_ALWAYS_SOFTWARE=1`
+and `GALLIUM_DRIVER=llvmpipe` are left exactly as they are, so Mesa still
+rasterises. GLVND's GLX dispatch lands back on Mesa in any case, because Xvfb
+advertises no NVIDIA GLX extension — the very mechanism this file already
+blames for `REALM_RENDER=gpu` failing. Rendering is unchanged; torch gets the
+driver.
+
+**This needs no new image.** `--nv` binds from the host, so it works against
+the `r2025a` `.sif` already on disk.
+
+Two guards, because the lesson of the three sections above is that a claim
+about this cluster's GL stack is worth nothing without a measurement beside
+it:
+
+- `preflight()` prints `torch <ver> cuda <bool> wanted <cpu|cuda> <card>` and
+  **fails the job** when `cuda` was wanted and is not there. Falling back to
+  CPU without comment would make a run an hour slower than the one it is
+  being compared against, with nothing in the log to say why.
+- `REALM_BIND_DRIVER=0` passes no `--nv` at all, reproducing the behaviour of
+  every run before this change. Binding the host driver into a container
+  whose GL is Mesa could disturb that stack; that is a possibility, not a
+  prediction, and the way to settle it is the render check's **pixel std
+  against a software baseline**, not the absence of an error.
+
+`REALM_DEVICE` is deliberately absent from the "switching renderers
+invalidates comparisons" rule above. It moves the policy network between CPU
+and GPU and touches no pixel, so it cannot invalidate a comparison the way
+the renderer can.
+
+What it buys is an open question and should be measured, not assumed: the
+network is 0.15 ms of a 118 ms environment step, so the honest expectation is
+"no worse".
+
 ### What the software-rendering path taught us anyway
 
 Under llvmpipe the node matters far more than the allocation: a bare step is
@@ -312,6 +439,34 @@ which is clock plus roughly 3x the memory bandwidth that a software
 rasteriser is bound by. Shrinking the Xvfb screen from 1280x1024 to 320x240
 bought 2.4x on the slow nodes and nothing on the fast ones. Both are moot
 with a GPU, but they are the levers if one is ever unavailable.
+
+## Running several instances on one node
+
+Not wired up — `WebotsEnv` is one env per Webots today. This is what the
+image is ready for, recorded here so the launcher does not have to rediscover
+it.
+
+The image is prepared for it: `procps` and `psmisc` are installed (Ubuntu
+22.04 ships neither, so there was no `ps` or `pkill` inside the image to find
+an orphaned Webots with), and the bind points `singularity` needs are
+pre-created rather than left to overlay support that 3.6.3 may not have.
+
+Three things must be **per instance**, and all three are the launcher's job,
+not the image's:
+
+| per instance | why |
+|---|---|
+| `XDG_CONFIG_HOME` / `XDG_CACHE_HOME` | Webots writes `Webots-R2025a.conf` on exit. N processes sharing one `$HOME` race on it. `WEBOTS_DISABLE_SAVE_SCREEN_PERSPECTIVE_ON_CLOSE=true` is in the image for this reason and only covers part of it |
+| `TMPDIR` | Webots keeps per-instance state under `/tmp`; singularity binds the host's |
+| display and `--port` | already derived from `SLURM_JOB_ID` in the job scripts, which is unique **per job** — N envs inside one job need N of each, and `xvfb-run -a` is the probe that races and produces the GLX `BadValue` this repo has already chased once |
+
+Webots does not exit when its controller dies, so the parent must reap:
+`timeout` in each job script is the outer backstop, and the controllers call
+`simulationQuit` themselves (`realm_tools/simulation_lib/webots_exit.py`).
+With N children, a leaked Webots holds a render context and, under hardware
+GL, the CUDA memory with it.
+
+---
 
 ## Where things stand
 
@@ -330,7 +485,8 @@ said all of the following was outstanding:
   `slurm/_webots_env.sh` records why: it duplicated several GB (torch alone
   is ~3 GB), filled the home quota, and bought nothing the preflight does
   not verify directly. The interpreter comes from a **conda environment on
-  the host**, named by `CONDA_ENV_NAME` (default `realm-vpce`), bind-mounted
+  the host**, named by `CONDA_ENV_NAME` (default `realm-vpce-rl`; the
+  place-field paper's `realm-vpce` is deliberately left alone), bind-mounted
   into the image.
 - **`runtime.ini` is no longer a hardcoded Mac path.** `write_runtime_ini()`
   in `_webots_env.sh` rewrites one per controller on every run, pointing at
@@ -343,15 +499,37 @@ said all of the following was outstanding:
 - **llvmpipe is benchmarked on the real world.** The numbers are in "Using
   the GPUs" below, measured per collection position on `circ_lm8_r0`.
 
+**Done since, and corrected here on 2026-11-30:**
+
+- **The preflight covers the RL packages.** It imports `torch`, `gymnasium`
+  and `stable_baselines3` alongside the collection group, and reports the
+  torch version, whether CUDA is visible, and which device was asked for.
+- **RL training runs inside the container, and converges.** Software
+  rendering, CPU policy, ~103 ms per environment step, 96 minutes for a run.
+  The claim that `WebotsEnv` "has not yet run inside the container" is stale.
+- **The image says what it is.** `/etc/realm-image.json`, printed by the
+  preflight in every job log.
+- **The image is this repo's own.** `realm-webots-rl`, so a rebuild here
+  cannot touch the place-field paper's image.
+
 **Still not done:**
 
-- **Extend the preflight for RL.** It checks the collection packages but not
-  `torch`, `gymnasium` or `stable_baselines3`. Add them before the first
-  training job, or a missing one surfaces as a controller that exits with no
-  useful message.
-- **RL: extern controllers.** The `WebotsEnv` skeleton in
-  `realm_tools/rl_lib/webots_env.py` is implemented; it has not yet run
-  inside the container.
+- **Measure whether `REALM_DEVICE=cuda` is worth anything.** The path exists
+  now; what it costs or saves has not been measured. The network is 0.15 ms
+  of a 118 ms step, so the expectation is "no worse", and an expectation is
+  what the three retracted sections above were each built on.
+- **Reconcile `train_rl.sh`'s SLURM header with software rendering.** It asks
+  for `--gres=gpu:1` and excludes `GPU1,GPU2,GPU45,...` on the stated grounds
+  that "this one renders through GLX". It does not — it renders in software by
+  default. So the exclusion of the compute-only cards is buying nothing and
+  costing queue time, while the `--gres` holds a card that, until 2026-11-30,
+  nothing in the container could even see. Both want revisiting now that
+  `REALM_DEVICE=cuda` works, and in opposite directions.
+- **`REALM_RENDER=vgl` has never run on the cluster.** The image carries
+  VirtualGL and `preflight()` now refuses the mode on an image that does not,
+  rather than failing as a bare exec error. Nothing beyond that is known.
+- **RL: extern controllers.** `realm_tools/rl_lib/webots_env.py` is
+  implemented and runs one env per Webots.
   Build it **extern-controller-first** (`WEBOTS_CONTROLLER_URL` +
   `webots-controller`), so the training script is the parent process and
   Webots is a subprocess it manages. That inversion is what allows SB3

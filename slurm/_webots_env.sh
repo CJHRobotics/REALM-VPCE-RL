@@ -23,6 +23,46 @@
 
 CONDA_ENV_NAME="${CONDA_ENV_NAME:-realm-vpce-rl}"
 
+# Which .sif to run, named in one place. Four job scripts each defaulted to
+# "$REPO_DIR/webots_r2025a.sif", so the image this repo runs on was named in
+# four files and pinned in none.
+#
+# container/image.env holds the registry path and the tag, and
+# container/pull.sh reads the same file -- so what gets pulled and what gets
+# run cannot drift apart.
+#
+# WEBOTS_SIF still wins outright, which is how two images get compared.
+#
+# The fallback matters more than it looks. The driver fix below needs no new
+# image, so a tree that has been updated but not re-pulled should keep
+# running on the .sif already on disk rather than refuse to start -- with a
+# line in the log saying what it fell back to.
+resolve_sif() {
+    if [[ -n "${WEBOTS_SIF:-}" ]]; then
+        SIF="$WEBOTS_SIF"
+        return 0
+    fi
+    local env_file="$REPO_DIR/container/image.env"
+    if [[ -f "$env_file" ]]; then
+        # shellcheck disable=SC1090
+        source "$env_file"
+    fi
+    SIF="$REPO_DIR/webots_${REALM_IMAGE_TAG:-r2025a}.sif"
+    [[ -f "$SIF" ]] && return 0
+
+    local legacy
+    for legacy in "$REPO_DIR/webots_r2025a.sif" "$REPO_DIR"/webots_*.sif; do
+        [[ -f "$legacy" ]] || continue
+        echo "NOTE: $(basename "$SIF") is not here; using $(basename "$legacy")."
+        echo "      Pull the pinned image when you need the tag it names:"
+        echo "        bash container/pull.sh"
+        SIF="$legacy"
+        return 0
+    done
+    # Nothing on disk at all. Leave SIF at the pinned name, so each job
+    # script's own [[ -f "$SIF" ]] check names the file that SHOULD be there.
+    return 0
+}
 resolve_python() {
     if [[ -n "${REALM_PY:-}" ]]; then
         PYTHON_BIN="$REALM_PY"
@@ -62,15 +102,62 @@ container_binds() {
     return 0
 }
 
+# What image is this, actually? The .sif is pulled by hand and a reused tag
+# can hand back cached layers, so "which image ran" has been answerable only
+# by inference. Every image built since 2026-11-30 carries its tag, commit and
+# build date in /etc/realm-image.json, and every job log now prints it. This
+# is what the retired webots_smoke.sh was reaching for at stage 1b when it
+# listed the Qt xcb packages, done where it cannot be forgotten.
+image_stamp() {
+    local stamp=''
+    # `|| true` is load-bearing. A failing command substitution carries its
+    # status to the ASSIGNMENT, and every job script here runs under
+    # `set -e`, so without it an image that has no stamp does not print
+    # "NONE" -- it kills the job, before Webots is ever launched. Which is
+    # to say: the stamp would have broken every run on exactly the image it
+    # was added to identify.
+    stamp="$("$SINGULARITY" exec "$SIF" cat /etc/realm-image.json 2>/dev/null || true)"
+    if [[ -z "$stamp" ]]; then
+        echo "  image stamp: NONE -- this image predates the stamp."
+        echo "               Rebuild and re-pull (bash container/pull.sh) if"
+        echo "               you need to know which image this is."
+        return 0
+    fi
+    echo "  image stamp: $stamp"
+    return 0
+}
+
 # Fail here, clearly, rather than inside Webots. A missing interpreter or an
 # unimportable binding surfaces from Webots as a controller that exits
 # immediately with no useful message.
 preflight() {
     echo "--- preflight: $PYTHON_BIN inside the image ---"
-    # GPU_ARGS so "cuda" below reports what the RUN sees; without
-    # them the container has no GPU and the line is misleading.
+    image_stamp
+
+    # vglrun lives in the image, not on the host, and only images built since
+    # e9c03ea have it. Without this check REALM_RENDER=vgl fails as a bare
+    # exec error from inside singularity, naming neither vglrun nor the image.
+    if [[ "${REALM_RENDER:-software}" == "vgl" ]]; then
+        if "$SINGULARITY" exec "$SIF" sh -c 'command -v vglrun >/dev/null 2>&1'; then
+            echo "  vglrun present"
+        else
+            echo "  ERROR: REALM_RENDER=vgl but vglrun is not in $SIF." >&2
+            echo "         That image predates the VirtualGL layer. Build a" >&2
+            echo "         new tag from container/Dockerfile, then:" >&2
+            echo "           bash container/pull.sh" >&2
+            return 1
+        fi
+    fi
+
+    # GPU_ARGS so "cuda" below reports what the RUN sees; without them the
+    # container has no driver and the line is misleading. REALM_DEVICE is
+    # passed in so the check can FAIL when cuda was asked for and is not
+    # there -- which, until the driver was unwelded from the GL overrides,
+    # was every single time.
     "$SINGULARITY" exec "${BINDS[@]+"${BINDS[@]}"}" "${GPU_ARGS[@]+"${GPU_ARGS[@]}"}" \
+        --env REALM_DEVICE="${REALM_DEVICE:-cpu}" \
         "$SIF" "$PYTHON_BIN" - <<'PYCHK'
+import os
 import sys
 print('  python', sys.version.split()[0], 'at', sys.executable)
 missing = []
@@ -83,11 +170,40 @@ for m in ('numpy', 'pandas', 'h5py', 'cv2', 'matplotlib', 'PIL', 'tqdm',
         __import__(m)
     except Exception as e:
         missing.append(f'{m} ({e.__class__.__name__})')
+
+want = os.environ.get('REALM_DEVICE', 'cpu').lower()
 try:
     import torch
-    print('  torch', torch.__version__, 'cuda', torch.cuda.is_available())
-except Exception:
-    pass
+    # is_available() is NOT the question. pick_device() in
+    # realm_tools/place_cell_lib/rules.py says why, at length and from
+    # experience: counting devices and reading their properties both succeed
+    # on a card that cannot give THIS process a context, and the first real
+    # ALLOCATION is what fails. On the fit that allocation came a minute
+    # later and seven gigabytes in, so the run died long after it could have
+    # chosen differently (job 635169). One float costs nothing and asks the
+    # question properly.
+    seen = torch.cuda.is_available()
+    have, why = False, 'no card visible (is --nv bound?)'
+    if seen:
+        try:
+            torch.zeros(1, device='cuda')
+            have, why = True, ''
+        except Exception as exc:                            # noqa: BLE001
+            why = f'{exc.__class__.__name__}: {str(exc).splitlines()[0]}'
+    name = torch.cuda.get_device_name(0) if have else '-'
+    print(f'  torch {torch.__version__}  cuda {have}  wanted {want}  {name}')
+    if seen and not have:
+        print(f'  cuda: a card is visible but unusable -- {why}')
+    # Asking for cuda and not getting it is worth failing on. The policy
+    # falls back to CPU without comment, and the run then takes an hour
+    # longer than the one it is being compared against with nothing in the
+    # log to say why.
+    if want == 'cuda' and not have:
+        missing.append(f'cuda: REALM_DEVICE=cuda but no usable card -- {why}'
+                       ' (see gpu_args in slurm/_webots_env.sh)')
+except Exception as e:                                      # noqa: BLE001
+    print('  torch: unavailable --', e)
+
 try:
     import controller                      # Webots bindings, from PYTHONPATH
     print('  controller module OK')
@@ -112,26 +228,51 @@ write_runtime_ini() {
 }
 
 
-# --- optional GPU passthrough --------------------------------------------
-# `--nv` binds the host NVIDIA driver into the image. On its own that is not
-# enough here for two reasons, and both are worth knowing before reading the
-# result:
+# --- the GPU is two questions, not one -----------------------------------
 #
-#   1. The image pins LIBGL_ALWAYS_SOFTWARE=1 and GALLIUM_DRIVER=llvmpipe at
-#      build time, so GL stays software unless those are overridden.
-#   2. Webots renders through GLX, and GLX acceleration comes from the X
-#      server. Xvfb is a software X server with no NVIDIA GLX extension, so
-#      the vendor dispatch is expected to land back on Mesa regardless.
+# Binding the host NVIDIA driver into the image and RENDERING on the GPU were
+# the same switch until 2026-11-30, and that is why REALM_DEVICE=cuda has
+# never worked inside the container.
 #
-# That expectation turned out to be wrong -- --nv plus those overrides is
-# 75x faster on these cards, measured. See container/README.md. Webots
-# reports the renderer it ended up with in the job log, which is the only
-# place the question has ever been answered reliably.
+# `--nv` is what binds libcuda.so.1, libnvidia-ml and nvidia-smi. The image
+# does not carry them, so without it torch.cuda.is_available() is False
+# whatever REALM_DEVICE says. gpu_args() returned an empty array unless
+# USE_GPU=1, and only REALM_RENDER=gpu/vgl set that -- so the only way to get
+# a driver was to ALSO flip GL to the NVIDIA vendor, and that configuration
+# dies in one second with "FATAL: Webots could not initialize the rendering
+# system" (job 637598, GPU4). The choice was CUDA with a Webots that will not
+# start, or a Webots that starts with no CUDA. Every training run so far took
+# the second one and trained on CPU while holding a card it could not reach.
+#
+# The two are derived separately now:
+#
+#   RENDER_GPU=1        the RENDERER wants hardware GL (REALM_RENDER=gpu or
+#                       vgl)  ->  --nv AND the three GL overrides
+#
+#   REALM_DEVICE=cuda   TORCH wants the card  ->  --nv, and the image's
+#                       software-GL pins are LEFT ALONE
+#
+# Under software + cuda, LIBGL_ALWAYS_SOFTWARE=1 and GALLIUM_DRIVER=llvmpipe
+# stay exactly as the image set them at build time, so Mesa still rasterises.
+# GLVND's GLX dispatch lands back on Mesa in any case, because Xvfb advertises
+# no NVIDIA GLX extension -- the mechanism this file already blames for
+# REALM_RENDER=gpu failing. Rendering is unchanged; torch gets the card.
+#
+# This needs no new image: --nv binds from the host, so it works against the
+# r2025a .sif already on disk.
+#
+# REALM_BIND_DRIVER=0|1 overrides the derivation. 0 passes no --nv at all and
+# so reproduces the behaviour of every run before this change. That is the way
+# back if binding the host driver disturbs the container's Mesa stack, which
+# is a real possibility and a measurement rather than a prediction -- compare
+# the render check's pixel std against a software baseline before trusting it.
+#
 # --- which renderer the job asks for -------------------------------------
 #
 #   REALM_RENDER=software   (default) Mesa llvmpipe inside the image. No GPU
-#                           is bound. This is what every dataset in this repo
-#                           was collected with, and it starts every time.
+#                           is bound FOR RENDERING. This is what every dataset
+#                           in this repo was collected with, and it starts
+#                           every time.
 #
 #   REALM_RENDER=gpu        --nv and the GL overrides, no vglrun. What the
 #                           run of 2026-11-24 used. Dies on a node whose
@@ -141,6 +282,9 @@ write_runtime_ini() {
 #   REALM_RENDER=vgl        VirtualGL with the EGL back end, on the GPU.
 #                           Binds --nv, overrides the image's software-GL
 #                           pins, and wraps Webots in `vglrun -d egl0`.
+#                           NEEDS AN IMAGE BUILT SINCE e9c03ea: vglrun is not
+#                           in the r2025a tag, and preflight() says so rather
+#                           than letting singularity fail on exec.
 #
 # Changing this changes the IMAGES, and therefore the descriptors and the
 # place fields built from them. A dataset collected under one renderer is
@@ -148,14 +292,18 @@ write_runtime_ini() {
 # container/README.md states for moving collection between machines. Switch
 # deliberately, between experiments, and re-collect.
 #
-# Sets USE_GPU, calls gpu_args, and leaves the wrapper in VGL for the job
+# REALM_DEVICE is deliberately not in that paragraph: it moves the policy
+# network between CPU and GPU and touches no pixel, so it cannot invalidate a
+# comparison the way the renderer can.
+#
+# Sets RENDER_GPU, calls gpu_args, and leaves the wrapper in VGL for the job
 # script to put in front of webots.
 render_mode() {
     VGL=()
+    RENDER_GPU=0
     case "${REALM_RENDER:-software}" in
         software)
-            USE_GPU=0
-            gpu_args
+            RENDER_GPU=0
             ;;
         gpu)
             # EXACTLY the configuration the 2026-11-24 run converged under:
@@ -173,24 +321,11 @@ render_mode() {
             # GLX -- GPU4 did, job 637598. Whether any node can is the
             # question this mode exists to answer, and it costs one second
             # to find out.
-            USE_GPU=1
-            gpu_args
+            RENDER_GPU=1
             ;;
         vgl)
-            USE_GPU=1
-            gpu_args
+            RENDER_GPU=1
             VGL=(vglrun -d "${VGL_DEVICE:-egl0}")
-            # GLVND finds its EGL vendors through JSON files in /usr/share,
-            # which --nv does not bind -- it handles libraries, not this.
-            # Without the host's 10_nvidia.json, libEGL enumerates no NVIDIA
-            # device and vglrun falls back or fails, which would look like a
-            # VirtualGL problem and would not be one.
-            if [[ -d /usr/share/glvnd/egl_vendor.d ]]; then
-                GPU_ARGS+=(--bind /usr/share/glvnd/egl_vendor.d)
-            else
-                echo "WARNING: no /usr/share/glvnd/egl_vendor.d on this host;" >&2
-                echo "         EGL may not find the NVIDIA driver inside the image." >&2
-            fi
             ;;
         *)
             echo "ERROR: REALM_RENDER must be 'software', 'gpu' or 'vgl'," \
@@ -199,17 +334,64 @@ render_mode() {
             return 1
             ;;
     esac
+
+    # Kept as an alias because the comments above, container/README.md and
+    # two job logs all speak of USE_GPU. It now means "the renderer wants the
+    # GPU" and no longer decides on its own whether a driver is bound.
+    USE_GPU="$RENDER_GPU"
+
+    gpu_args || return 1
+
+    if [[ "${REALM_RENDER:-software}" == "vgl" ]]; then
+        # GLVND finds its EGL vendors through JSON files in /usr/share,
+        # which --nv does not bind -- it handles libraries, not this.
+        # Without the host's 10_nvidia.json, libEGL enumerates no NVIDIA
+        # device and vglrun falls back or fails, which would look like a
+        # VirtualGL problem and would not be one.
+        if [[ -d /usr/share/glvnd/egl_vendor.d ]]; then
+            GPU_ARGS+=(--bind /usr/share/glvnd/egl_vendor.d)
+        else
+            echo "WARNING: no /usr/share/glvnd/egl_vendor.d on this host;" >&2
+            echo "         EGL may not find the NVIDIA driver inside the image." >&2
+        fi
+    fi
     return 0
 }
 
 
+# Builds the singularity arguments for whichever of the two questions above
+# came back yes. Call it through render_mode, which sets RENDER_GPU first.
 gpu_args() {
     GPU_ARGS=()
-    [[ "${USE_GPU:-0}" == "1" ]] || return 0
-    GPU_ARGS=(--nv
-              --env LIBGL_ALWAYS_SOFTWARE=0
-              --env GALLIUM_DRIVER=
-              --env __GLX_VENDOR_LIBRARY_NAME=nvidia)
+
+    local want_driver=0
+    [[ "${RENDER_GPU:-0}" == "1" ]] && want_driver=1
+    # tr rather than ${var,,}: lowercase expansion is bash 4 and macOS ships
+    # 3.2, so a dry run on the laptop would silently differ from the cluster.
+    [[ "$(printf '%s' "${REALM_DEVICE:-cpu}" | tr 'A-Z' 'a-z')" == "cuda" ]] \
+        && want_driver=1
+    case "${REALM_BIND_DRIVER:-}" in
+        0|1) want_driver="$REALM_BIND_DRIVER" ;;
+        '')  ;;
+        *)   echo "ERROR: REALM_BIND_DRIVER must be 0 or 1, not" \
+                  "'${REALM_BIND_DRIVER}'" >&2
+             return 1 ;;
+    esac
+
+    [[ "$want_driver" == "1" ]] || return 0
+
+    # The driver: for CUDA, for GL, or for both.
+    GPU_ARGS=(--nv)
+
+    # The GL overrides: for GL only. The image pins software rendering at
+    # build time, these three are what take it off llvmpipe, and they belong
+    # ONLY to a job that asked to render on the card. Leaving them out is the
+    # whole of the fix -- it is what lets torch have the driver while Webots
+    # keeps rasterising in software.
+    [[ "${RENDER_GPU:-0}" == "1" ]] || return 0
+    GPU_ARGS+=(--env LIBGL_ALWAYS_SOFTWARE=0
+               --env GALLIUM_DRIVER=
+               --env __GLX_VENDOR_LIBRARY_NAME=nvidia)
     return 0
 }
 

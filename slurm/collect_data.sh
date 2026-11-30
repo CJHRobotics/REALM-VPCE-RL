@@ -130,11 +130,13 @@ REPO_DIR="${SLURM_SUBMIT_DIR:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && 
 cd "$REPO_DIR"
 mkdir -p slurm/logs data/vpce/collect_data
 
-SIF="${WEBOTS_SIF:-$REPO_DIR/webots_r2025a.sif}"
 SINGULARITY=/apps/singularity/bin/singularity
 
 # shellcheck disable=SC1091
 source "$REPO_DIR/slurm/_webots_env.sh"
+# Names the .sif from container/image.env, the same file
+# container/pull.sh reads. WEBOTS_SIF still overrides it.
+resolve_sif
 resolve_python
 container_binds || exit 1
 # 1280x1024, the size hardware GL has actually been verified at. The 320x240
@@ -176,6 +178,11 @@ echo "Image   : $SIF"
 # collected under one renderer is not comparable with one collected
 # under the other, and the job log is the only place that says which.
 echo "Render  : ${REALM_RENDER:-software}${VGL[0]:+   (${VGL[*]})}"
+# What the policy network runs on, which is a SEPARATE question from what
+# draws -- see gpu_args() in _webots_env.sh. "driver" says whether --nv was
+# passed at all, because torch seeing no card while REALM_DEVICE=cuda is the
+# exact failure this pair of lines exists to make visible.
+echo "Device  : ${REALM_DEVICE:-cpu}   driver ${GPU_ARGS[0]:-not bound}"
 echo "Python  : $PYTHON_BIN"
 echo "Binds   : ${BINDS[*]+${BINDS[*]}}${BINDS[0]:-(none needed - auto-mounted)}"
 T_START=$(date +%s)
