@@ -62,7 +62,13 @@
 
 set -euo pipefail
 
-REPO_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+# SLURM_SUBMIT_DIR first, exactly as the other five job scripts do it.
+# sbatch COPIES the script to /var/spool/slurmd/job<N>/slurm_script before
+# running it, so BASH_SOURCE[0] points there and "$(dirname)/.." resolves to
+# /var/spool/slurmd -- which is how job 649004 died looking for
+# /var/spool/slurmd/slurm/_webots_env.sh. The BASH_SOURCE form is the
+# fallback, for `bash slurm/gl_probe.sh` where there is no submit dir.
+REPO_DIR="${SLURM_SUBMIT_DIR:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)}"
 cd "$REPO_DIR"
 # shellcheck disable=SC1091
 source "$REPO_DIR/slurm/_webots_env.sh"

@@ -77,6 +77,32 @@ def test_every_script_is_executable_or_sourced():
     return f'{len(scripts())} scripts have consistent exec bits'
 
 
+def test_sbatch_scripts_find_the_repo_from_the_submit_dir():
+    """A #SBATCH script must resolve REPO_DIR from SLURM_SUBMIT_DIR.
+
+    sbatch COPIES the script to /var/spool/slurmd/job<N>/slurm_script and
+    runs it from there, so BASH_SOURCE[0] points into the spool and
+    "$(dirname)/.." lands on /var/spool/slurmd. A script that trusts
+    BASH_SOURCE alone passes `bash -n`, passes `bash slurm/<it>.sh` by hand,
+    and then dies under sbatch on the first line that reads a repo file.
+
+    Which is what job 649004 did: gl_probe.sh went looking for
+    /var/spool/slurmd/slurm/_webots_env.sh. The other five job scripts all
+    had it right, so the only thing missing was something that checks.
+    """
+    bad = []
+    for path in scripts():
+        text = open(path).read()
+        if '#SBATCH' not in text:
+            continue                    # sourced, or a login-node submitter
+        if 'SLURM_SUBMIT_DIR' not in text:
+            bad.append(os.path.basename(path))
+    assert not bad, ('no SLURM_SUBMIT_DIR fallback in: ' + ', '.join(bad)
+                     + ' -- these break under sbatch but not under bash')
+    n = sum(1 for p in scripts() if '#SBATCH' in open(p).read())
+    return f'{n} sbatch scripts resolve the repo from the submit dir'
+
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith('test_')]
     width = max(len(t.__name__) for t in tests)
