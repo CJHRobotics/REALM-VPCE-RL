@@ -476,6 +476,39 @@ def test_controller_hides_gpu_before_importing_torch():
     return f'guard at line {guard + 1}, above every torch-reaching import'
 
 
+def test_turning_costs_more_than_going_straight():
+    """The motion bias: holding a heading is free, reversing costs most.
+
+    A refused action must not set the heading the next one is measured
+    against -- the robot never took it, and charging a turn away from a
+    direction it did not go would charge it twice.
+    """
+    env = WebotsEnv(StartsRobot(), FakeObserver(n=8), max_steps=20,
+                    mask_actions=False,
+                    reward=RewardConfig(step=-0.01, turn=-0.005))
+    env.reset(options={'start_index': 0})
+    _o, first, *_ = env.step(2)            # no previous action yet
+    _o, straight, *_ = env.step(2)
+    _o, oblique, *_ = env.step(3)
+    _o, reverse, *_ = env.step(7)          # 3 -> 7 is 180 degrees
+    assert abs(first - -0.01) < 1e-9, first
+    assert abs(straight - -0.01) < 1e-9, straight
+    assert abs(oblique - -0.015) < 1e-9, oblique
+    assert abs(reverse - -0.03) < 1e-9, reverse
+    return 'straight free, 45 deg -0.005, reversal -0.02'
+
+
+def test_turn_costs_nothing_when_off():
+    """Default 0: no existing run changes until it is asked for."""
+    env = WebotsEnv(StartsRobot(), FakeObserver(n=8), max_steps=20,
+                    mask_actions=False, reward=RewardConfig(step=-0.01))
+    env.reset(options={'start_index': 0})
+    env.step(0)
+    _o, r, *_ = env.step(4)                # a full reversal
+    assert abs(r - -0.01) < 1e-9, r
+    return 'turn=0 leaves the reward exactly as it was'
+
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith('test_')]
     width = max(len(t.__name__) for t in tests)

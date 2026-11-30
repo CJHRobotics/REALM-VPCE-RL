@@ -24,6 +24,7 @@ quantity the experiment compares across representations and eyeballing a
 curve is not a measurement.
 """
 
+import json
 import os
 
 import numpy as np
@@ -49,6 +50,41 @@ def load_monitor(path):
 def _roll(x, window):
     s = max(1, min(int(window), max(1, len(x) // 5)))
     return np.convolve(np.asarray(x, dtype=float), np.ones(s) / s, mode='valid'), s
+
+
+def episodes_to_threshold(df, threshold=0.8, window=100, sustained=True):
+    """Episodes before the rolling success rate reaches `threshold`.
+
+    The companion to steps_to_threshold, and now the one that gets plotted.
+    That function's docstring argues for steps, on the grounds that episodes
+    vary in length so a run that solves the task has shorter ones. True, and
+    it is why both are kept in the summary -- but the run is BUDGETED in
+    episodes and STOPPED on a rule counted in episodes, so an x axis in
+    steps measures the curve against a unit nothing else in the experiment
+    uses. "Converged after 420 episodes" is also the sentence a paper wants
+    to be able to write.
+    """
+    idx = _threshold_index(df, threshold, window, sustained)
+    return None if idx is None else int(min(idx + min(window, len(df)) - 1,
+                                            len(df) - 1))
+
+
+def _threshold_index(df, threshold, window, sustained):
+    """Rolling index where the success rate first reaches `threshold`."""
+    if 'is_success' not in df.columns or not len(df):
+        return None
+    roll, w = _roll(df['is_success'].astype(float), window)
+    if not len(roll):
+        return None
+    hits = np.flatnonzero(roll >= threshold)
+    if not len(hits):
+        return None
+    if not sustained:
+        return int(hits[0])
+    for i in hits:
+        if (roll[i:] >= threshold).all():
+            return int(i)
+    return None
 
 
 def steps_to_threshold(df, threshold=0.8, window=100, sustained=True):
@@ -104,27 +140,73 @@ def steps_to_threshold(df, threshold=0.8, window=100, sustained=True):
     return at(first_ok)
 
 
-def plot(monitor_csv, out_path, title='', window=100, threshold=0.8):
-    """Three panels against environment steps. Returns (path, summary dict)."""
+def extra_step_ratios(df, optimal):
+    """Per-episode (length - optimal) / optimal, using each episode's start.
+
+    Needs `start_index`, which Monitor carries only for runs recorded after
+    the stopping rule changed. Older monitor files have no way to say which
+    start an episode began from, and an episode that cannot say that cannot
+    be scored -- those return None rather than a guess.
+    """
+    if not optimal or 'start_index' not in df.columns:
+        return None
+    opt = df['start_index'].map(lambda k: optimal.get(str(int(k)),
+                                                      optimal.get(int(k))))
+    opt = opt.astype(float)
+    if opt.isna().all():
+        return None
+    return (df['l'].astype(float) - opt) / opt
+
+
+def _optimal_beside(monitor_csv):
+    """The run's own optimal_steps, from the config.json next to it."""
+    cfg = os.path.join(os.path.dirname(monitor_csv), 'config.json')
+    try:
+        with open(cfg) as f:
+            return json.load(f).get('optimal_steps') or None
+    except Exception:                                       # noqa: BLE001
+        return None
+
+
+def plot(monitor_csv, out_path, title='', window=100, threshold=0.8,
+         optimal=None, esr_threshold=None):
+    """Three panels against EPISODES. Returns (path, summary dict).
+
+    Episodes, not environment steps. The run is budgeted in episodes and
+    stopped by a rule counted in episodes, so a curve drawn against steps is
+    measured in a unit nothing else in the experiment uses. Both numbers
+    stay in the summary.
+
+    The third panel is the extra-step ratio when the run's optima are known
+    -- read from the config.json beside the monitor file if not passed --
+    because that is what the run was actually stopped on. It falls back to
+    the success rate for older runs, which is all they can support.
+    """
     df = load_monitor(monitor_csv)
     if not len(df):
         return None, {'episodes': 0}
 
+    optimal = optimal or _optimal_beside(monitor_csv)
+    esr = extra_step_ratios(df, optimal)
     has_success = 'is_success' in df.columns
     fig, axes = plt.subplots(1, 3, figsize=(14, 3.8))
 
     series = [('r', 'episode reward', '#1f77b4'),
               ('l', 'episode length (steps)', '#ff7f0e')]
-    if has_success:
-        series.append(('is_success', 'success rate', '#2ca02c'))
+    third = None
+    if esr is not None:
+        third = ('extra steps per optimal step', '#2ca02c', esr)
+    elif has_success:
+        third = ('success rate', '#2ca02c', df['is_success'].astype(float))
 
-    for ax, (col, label, colour) in zip(axes, series):
+    for ax, item in zip(axes, series):
+        col, label, colour = item
         y = df[col].astype(float)
-        ax.plot(df['cum_steps'], y, lw=0.6, alpha=0.25, color=colour)
+        ax.plot(df['episode'], y, lw=0.6, alpha=0.25, color=colour)
         roll, w = _roll(y, window)
-        ax.plot(df['cum_steps'].iloc[w - 1:], roll, lw=1.8, color=colour,
+        ax.plot(df['episode'].iloc[w - 1:], roll, lw=1.8, color=colour,
                 label=f'rolling mean ({w})')
-        ax.set_xlabel('environment steps')
+        ax.set_xlabel('episodes')
         ax.set_ylabel(label)
         ax.legend(fontsize=8, loc='best')
         ax.grid(alpha=0.25)
@@ -136,25 +218,55 @@ def plot(monitor_csv, out_path, title='', window=100, threshold=0.8):
         'reward_last_10pct': float(df['r'].iloc[-max(1, len(df) // 10):].mean()),
         'length_last_10pct': float(df['l'].iloc[-max(1, len(df) // 10):].mean()),
     }
-    if has_success:
+
+    if third is not None:
+        label, colour, y = third
+        ax = axes[2]
+        ax.plot(df['episode'], y, lw=0.6, alpha=0.25, color=colour)
+        roll, w = _roll(y, window)
+        ax.plot(df['episode'].iloc[w - 1:], roll, lw=1.8, color=colour,
+                label=f'rolling mean ({w})')
+        ax.set_xlabel('episodes')
+        ax.set_ylabel(label)
+        ax.grid(alpha=0.25)
+        ax.legend(fontsize=8, loc='best')
+
+    if esr is not None:
+        tail = esr.iloc[-max(1, len(df) // 10):]
+        summary['esr_last_10pct'] = float(tail.mean())
+        bar = esr_threshold if esr_threshold is not None else 1.0
+        summary['esr_threshold'] = float(bar)
+        axes[2].axhline(bar, ls=':', lw=1, color='grey')
+        roll, w = _roll(esr, window)
+        under = np.flatnonzero(roll < bar)
+        if len(under):
+            ep = int(min(under[0] + w - 1, len(df) - 1))
+            summary['episodes_to_esr'] = ep
+            axes[2].axvline(ep, ls='--', lw=1.4, color='black')
+            axes[2].set_title(f'under {bar:g} extra steps per optimal step '
+                              f'at episode {ep:,}', fontsize=9)
+        else:
+            summary['episodes_to_esr'] = None
+            axes[2].set_title(f'never held under {bar:g} extra steps per '
+                              f'optimal step', fontsize=10)
+    elif has_success:
         tail = df['is_success'].astype(float).iloc[-max(1, len(df) // 10):]
         summary['success_last_10pct'] = float(tail.mean())
-        sct = steps_to_threshold(df, threshold=threshold, window=window)
-        first = steps_to_threshold(df, threshold=threshold, window=window,
-                                   sustained=False)
-        summary['steps_to_threshold'] = sct
-        summary['steps_first_crossing'] = first
+        ept = episodes_to_threshold(df, threshold=threshold, window=window)
+        first = episodes_to_threshold(df, threshold=threshold, window=window,
+                                      sustained=False)
+        summary['episodes_to_threshold'] = ept
+        summary['steps_to_threshold'] = steps_to_threshold(
+            df, threshold=threshold, window=window)
         summary['threshold'] = threshold
         axes[2].axhline(threshold, ls=':', lw=1, color='grey')
-        # Both are drawn: a wide gap between them is itself the diagnostic,
-        # saying the early success was exploration rather than policy.
         if first is not None:
             axes[2].axvline(first, ls=':', lw=1, color='tab:red')
-        if sct is not None:
-            axes[2].axvline(sct, ls='--', lw=1.4, color='black')
-            axes[2].set_title(f'{threshold:.0%} sustained at {sct:,} steps'
+        if ept is not None:
+            axes[2].axvline(ept, ls='--', lw=1.4, color='black')
+            axes[2].set_title(f'{threshold:.0%} sustained at episode {ept:,}'
                               + (f' (first touched {first:,})'
-                                 if first is not None and first < sct else ''),
+                                 if first is not None and first < ept else ''),
                               fontsize=9)
         else:
             axes[2].set_title(f'never held {threshold:.0%} to the end',

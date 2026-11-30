@@ -220,7 +220,7 @@ echo "Algo    : ${REALM_ALGO:-PPO}   seed=${REALM_SEED:-0}"
 echo "Stop at : every start under ${REALM_ESR_THRESHOLD:-1.0} extra steps per optimal step,"
 echo "          averaged over the last ${REALM_ESR_WINDOW:-100} episodes"
 echo "Budget  : ${REALM_MAX_EPISODES:-1000} episodes   (${REALM_TIMESTEPS:-250000} steps as a backstop)"
-echo "Teleport: ${REALM_TELEPORT:-1}   shaping=${REALM_SHAPING:-0}"
+echo "Teleport: ${REALM_TELEPORT:-1}   shaping=${REALM_SHAPING:-0}   turn=${REALM_TURN:-0}"
 echo "Image   : $SIF"
 # Recorded because it is provenance, not configuration: a dataset
 # collected under one renderer is not comparable with one collected
@@ -287,6 +287,7 @@ timeout --signal=TERM --kill-after=60 "$WEBOTS_TIMEOUT" \
     --env REALM_ALGO="${REALM_ALGO:-PPO}" \
     --env REALM_TELEPORT="${REALM_TELEPORT:-1}" \
     --env REALM_SHAPING="${REALM_SHAPING:-0}" \
+    --env REALM_TURN="${REALM_TURN:-0}" \
     --env REALM_SEED="${REALM_SEED:-0}" \
     --env REALM_EVAL_ONLY="${REALM_EVAL_ONLY:-0}" \
     --env REALM_MAX_EPISODES="${REALM_MAX_EPISODES:-1000}" \

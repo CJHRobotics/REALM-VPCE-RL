@@ -81,6 +81,25 @@ class RewardConfig:
     # the goal instead of entering it.
     shaping: float = 0.0
     shaping_gamma: float = 0.99
+    # A motion bias, in reward form. Charged per 45 degrees between this
+    # action and the one before it: holding a heading is free, a 45-degree
+    # turn costs `turn`, a reversal costs 4x it. Pablo's motion bias is the
+    # same idea applied to the policy; this applies it to the reward, which
+    # keeps the action set and the observation untouched.
+    #
+    # It exists because the learned routes jitter -- SW, N, SW, N -- which
+    # is the allocentric action set approximating a bearing between two of
+    # its rays. Each pair of alternating steps is nearly a wasted step, and
+    # nothing in a pure step cost distinguishes a zigzag from a straight
+    # run of the same length.
+    #
+    # NOT potential-based, and that matters: unlike `shaping` this DOES
+    # change the optimal policy. The optimum becomes the shortest path that
+    # also turns little, which is not always the shortest path. The
+    # extra-step ratio is measured against A*, which pays nothing for
+    # turning, so a large value here can make routes look smoother and
+    # score worse. Default 0, so no run changes until it is asked for.
+    turn: float = 0.0
 
 
 class WebotsEnv(gym.Env):
@@ -135,6 +154,7 @@ class WebotsEnv(gym.Env):
 
         self.current_step = 0
         self._prev_dist = None
+        self._prev_action = None
 
         # Trajectory recording. The pose is already read every step for
         # `info`, so keeping the path costs nothing beyond the list. Paths
@@ -231,6 +251,7 @@ class WebotsEnv(gym.Env):
         self._ep_reward = 0.0
 
         self._prev_dist = float(self.robot.get_dist_to_goal())
+        self._prev_action = None
         obs = self.observer.observe(self.robot)
         return obs, self._info(self._action_mask())
 
@@ -288,6 +309,16 @@ class WebotsEnv(gym.Env):
         reward = cfg.step
         if blocked:
             reward += cfg.blocked
+        elif cfg.turn and self._prev_action is not None:
+            # 0 to 4, in 45-degree units, the short way round the compass.
+            d = abs(action - self._prev_action) % N_ACTIONS
+            reward += cfg.turn * min(d, N_ACTIONS - d)
+        if not blocked:
+            # Only an action that actually moved the robot sets the heading
+            # the next one is measured against. A refused action is already
+            # paid for by `blocked`, and charging a turn away from a
+            # direction the robot never took would be charging it twice.
+            self._prev_action = action
         if terminated:
             reward += cfg.goal
         if cfg.shaping:

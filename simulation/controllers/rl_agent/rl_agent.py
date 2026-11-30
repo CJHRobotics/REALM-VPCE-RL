@@ -21,6 +21,7 @@ without editing anything. They are read once, at the top, and echoed:
     REALM_ALGO        DQN or PPO                     (PPO)
     REALM_TELEPORT    1 teleports actions, 0 drives  (1)
     REALM_SHAPING     potential-based distance shaping weight (0 = sparse)
+    REALM_TURN        reward per 45 deg of turn, 0 = off      (0)
     REALM_SEED        random seed                    (0)
     REALM_RUN_TAG     names the output directory     (derived)
     REALM_EVAL_ONLY   1 to load the saved model and only evaluate
@@ -116,6 +117,10 @@ MAX_STEPS = int(os.environ.get('REALM_MAX_STEPS', 200))
 ALGO = os.environ.get('REALM_ALGO', 'PPO').upper()
 TELEPORT = os.environ.get('REALM_TELEPORT', '1') == '1'
 SHAPING = float(os.environ.get('REALM_SHAPING', 0.0))
+# Per 45 degrees between consecutive actions. 0 is off; -0.005 makes a
+# reversal cost twice a step. See RewardConfig.turn -- it is NOT
+# potential-based, so it changes what the optimal policy is.
+TURN = float(os.environ.get('REALM_TURN', 0.0))
 SEED = int(os.environ.get('REALM_SEED', 0))
 EVAL_ONLY = os.environ.get('REALM_EVAL_ONLY', '0') == '1'
 MAX_EPISODES = int(os.environ.get('REALM_MAX_EPISODES', 1000))
@@ -130,7 +135,7 @@ OUT_DIR = f'data/vpce/rl_runs/{TAG}'
 os.makedirs(OUT_DIR, exist_ok=True)
 
 print(f'maze={MAZE}  algo={ALGO}  teleport={TELEPORT}  '
-      f'shaping={SHAPING}  seed={SEED}', flush=True)
+      f'shaping={SHAPING}  turn={TURN}  seed={SEED}', flush=True)
 print(f'stop when every start averages under {ESR_THRESHOLD:g} extra steps '
       f'per optimal step\n  over the last {ESR_WINDOW} episodes; '
       f'{MAX_EPISODES} episodes at most, {TIMESTEPS:,} steps as a backstop',
@@ -195,7 +200,7 @@ env = WebotsEnv(
     teleport=TELEPORT,
     start_mode='training',
     start_index=-1,          # random starts: a fixed start can be memorised
-    reward=RewardConfig(shaping=SHAPING),
+    reward=RewardConfig(shaping=SHAPING, turn=TURN),
 )
 
 from stable_baselines3.common.monitor import Monitor
@@ -216,7 +221,8 @@ with open(f'{OUT_DIR}/config.json', 'w') as f:
     json.dump(dict(maze=MAZE, ensemble=ENSEMBLE, n_cells=int(observer.n_cells),
                    channels=list(observer.channels), algo=ALGO,
                    step_ceiling=TIMESTEPS, max_steps=MAX_STEPS,
-                   teleport=TELEPORT, shaping=SHAPING, seed=SEED,
+                   teleport=TELEPORT, shaping=SHAPING, turn=TURN,
+                   seed=SEED,
                    tag=TAG,
                    # Recorded so a run can be reproduced, and so a sweep
                    # can be checked for having held them constant. The
@@ -432,7 +438,9 @@ else:
         from realm_tools.rl_lib import learning_curve
         png, summary = learning_curve.plot(
             f'{OUT_DIR}/monitor.csv', f'{OUT_DIR}/learning_curve.png',
-            title=f'{TAG} | {MAZE} | {ALGO} | {observer.n_cells} cells')
+            title=f'{TAG} | {MAZE} | {ALGO} | {observer.n_cells} cells',
+            optimal={str(k): v for k, v in OPTIMAL.items()},
+            esr_threshold=ESR_THRESHOLD)
         result['curve'] = summary
         print('\nlearning curve:', flush=True)
         for line in learning_curve.summarise(summary):
