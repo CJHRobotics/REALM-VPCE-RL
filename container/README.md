@@ -533,17 +533,36 @@ VGL-RESULT  GPU4  |  NVIDIA GeForce GTX 1080 Ti  |  <renderer string>
 If that renderer names the card, GPU rendering works there with no root. If
 it still says llvmpipe, EGL is not usable on that card.
 
-**And it has to be every card, not one node**, which is what the survey is
-for:
+**And it has to be every node, which is what the survey is for:**
 
 ```bash
-bash slurm/gl_probe.sh --survey                     # one job per card type
-grep -h VGL-RESULT slurm/logs/glprobe-*.out         # the table
+bash slurm/gl_probe.sh --survey                  # one job per GPU node
+grep -h VGL-RESULT slurm/logs/glprobe-*.out | sort -u
 ```
 
-`sinfo -N` is read one line per node, deduplicated by GRES, so the result is
-a row per distinct card — `gtx1080ti`, `a100`, `l40s`, `h100` — rather than
-an anecdote about whichever node the queue happened to hand over.
+```
+VGL-RESULT  GPU4 | 530.30.02 | NVIDIA GeForce GTX 1080 Ti | <renderer string>
+```
+
+Per node, not per card model, because two machines carrying the same card can
+answer differently:
+
+- the **driver version** is per node, and EGL device support is a driver
+  feature. GPU4 is on 530.30.02; nothing says the other 1080 Ti nodes are.
+- `/usr/share/glvnd/egl_vendor.d/10_nvidia.json` is bind-mounted **from the
+  host** by `render_mode`. A node missing it enumerates no NVIDIA EGL device
+  and `vgl` falls back, on identical hardware. That is why the driver is a
+  column in the table.
+- the software fallback's speed is a property of the node's CPUs, and that
+  spread is 10x on its own.
+
+`sinfo -N` prints one line per node per partition, so the list is
+deduplicated by node name and nodes in a `down`/`drained`/`fail`/`maint`
+state are skipped — a job pinned with `--nodelist` to a drained node queues
+until someone repairs it, which is neither an answer nor a failure.
+`--survey-types` samples one node per distinct GRES instead; that is a quick
+first look, not the answer. `MAX_JOBS` (default 64) is a guard against a
+larger cluster, and the run says so when it truncates.
 
 **Until that table exists**, training stays on `software` + `cpu`, which
 passes no gpu arguments at all and is byte for byte what the 2026-11-24 run

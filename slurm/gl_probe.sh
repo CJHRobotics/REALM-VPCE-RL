@@ -53,11 +53,19 @@
 # Usage:
 #   bash slurm/gl_probe.sh                     # here, now
 #   sbatch --nodelist=GPU4 slurm/gl_probe.sh   # one named node
-#   bash slurm/gl_probe.sh --survey            # ONE JOB PER CARD TYPE
+#   bash slurm/gl_probe.sh --survey            # EVERY GPU NODE, one job each
+#   bash slurm/gl_probe.sh --survey-types      # one node per card type only
 #
-# --survey is the answer to "it has to work on every node": it submits one
-# probe per distinct GRES in the cluster, so the result is a table over card
-# types rather than an anecdote about whichever node the queue handed over.
+# --survey is the answer to "it has to work on every node", and it means
+# every node -- not one per card model. Two machines with the same card can
+# answer differently, because the driver version is per node and EGL device
+# support is a driver feature, and because the EGL vendor JSON that
+# render_mode binds comes from the host. --survey-types samples one node per
+# distinct GRES, which is a quick first look and not the answer.
+#
+# The table it produces is one row per node:
+#
+#   VGL-RESULT  GPU4 | 530.30.02 | NVIDIA GeForce GTX 1080 Ti | <renderer>
 #
 # THIS PROBE CHANGES NOTHING. It sets no variable any job reads, no job
 # calls it, and it cannot stop one. That restraint is deliberate: gl_info()
@@ -86,31 +94,116 @@ REPO_DIR="${SLURM_SUBMIT_DIR:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && 
 cd "$REPO_DIR"
 
 # ------------------------------------------------------------------ survey
-# One job per distinct card type, run from the login node. `sinfo -N` lists
-# one line per node, so %N is a single name and never a GPU[1-4] range; the
-# first node of each distinct GRES is representative of that card.
-if [[ "${1:-}" == "--survey" ]]; then
+# EVERY GPU NODE, one job each. That is the point: "does EGL rendering work
+# here" is not a question about card MODELS, because two nodes carrying the
+# same card can still answer differently --
+#
+#   * the DRIVER VERSION is per node, and EGL device support is a driver
+#     feature. GPU4 is on 530.30.02; nothing says GPU3 is.
+#   * /usr/share/glvnd/egl_vendor.d/10_nvidia.json is bind-mounted FROM THE
+#     HOST by render_mode. A node missing it enumerates no NVIDIA EGL device
+#     and vgl falls back, on identical hardware.
+#   * the software fallback's speed is a property of the node's CPUs, and
+#     that spread is 10x (158 ms a frame on Xeon E5-2620 v4, 15 ms on EPYC).
+#
+# So the default surveys nodes. `--survey-types` samples one node per
+# distinct GRES instead, which is the quick first look and NOT the answer.
+#
+# `sinfo -N` prints one line per node per partition, so %N is always a single
+# name -- never a GPU[1-4] range -- but a node in two partitions appears
+# twice and has to be deduplicated by name.
+if [[ "${1:-}" == "--survey" || "${1:-}" == "--survey-types" ]]; then
     if ! command -v sinfo >/dev/null 2>&1; then
-        echo "ERROR: no sinfo here. --survey is for the login node." >&2
+        echo "ERROR: no sinfo here. The survey runs from the login node:" >&2
+        echo "       bash slurm/gl_probe.sh --survey" >&2
         exit 1
     fi
-    MAX_JOBS="${MAX_JOBS:-12}"
-    mapfile -t TARGETS < <(sinfo -N -h -o '%N %G' 2>/dev/null \
-        | awk 'NF>1 && $2 != "(null)" && $2 != "" && !seen[$2]++ {print $1, $2}' \
-        | head -n "$MAX_JOBS" || true)
-    if [[ ${#TARGETS[@]} -eq 0 ]]; then
-        echo "ERROR: sinfo reported no nodes with a GRES. Nothing to survey." >&2
+    BY_TYPE=0
+    if [[ "$1" == "--survey-types" ]]; then BY_TYPE=1; fi
+    # A guard against a cluster far bigger than this one, not a sampling
+    # choice. Raise it if it ever truncates; the message says when it does.
+    MAX_JOBS="${MAX_JOBS:-64}"
+
+    # Pipe-delimited: a GRES string can carry colons and parentheses
+    # (gpu:a100:2(S:0-1)) but never a pipe.
+    #
+    # States are filtered because a job pinned with --nodelist to a down or
+    # drained node queues until someone fixes the node, which is not an
+    # answer and not a failure either -- it is a job that never runs. The
+    # trailing * (unreachable) and ~ (powered down) markers are stripped
+    # before matching.
+    mapfile -t ROWS < <(sinfo -N -h -o '%N|%G|%T' 2>/dev/null \
+        | awk -F'|' '
+            { gsub(/[*~#$@+]+$/, "", $3) }
+            $2 == "" || $2 == "(null)" { next }
+            $3 ~ /^(down|drain|drained|draining|fail|failing|unknown|unk|maint|reserved|invalid)/ { next }
+            !node_seen[$1]++ { print $1 "|" $2 "|" $3 }
+        ' || true)
+
+    if [[ ${#ROWS[@]} -eq 0 ]]; then
+        echo "ERROR: sinfo reported no usable node with a GRES." >&2
+        echo "       Everything with a GPU may be down or drained; check:" >&2
+        echo "         sinfo -N -o '%N %G %T'" >&2
         exit 1
     fi
-    echo "Submitting one probe per card type (${#TARGETS[@]} of them):"
-    for t in "${TARGETS[@]}"; do
-        node="${t%% *}"; gres="${t#* }"
-        out="$(sbatch --nodelist="$node" --parsable slurm/gl_probe.sh 2>&1 || true)"
-        printf '  %-10s %-28s job %s\n' "$node" "$gres" "$out"
+
+    TARGETS=()
+    for row in "${ROWS[@]}"; do
+        gres="$(printf '%s' "$row" | cut -d'|' -f2)"
+        if [[ "$BY_TYPE" == "1" ]]; then
+            case " ${SEEN_GRES:-} " in
+                *" $gres "*) continue ;;
+            esac
+            SEEN_GRES="${SEEN_GRES:-} $gres"
+        fi
+        TARGETS+=("$row")
+    done
+
+    TOTAL=${#TARGETS[@]}
+    if [[ $TOTAL -gt $MAX_JOBS ]]; then
+        echo "NOTE: $TOTAL nodes to probe, MAX_JOBS=$MAX_JOBS. Submitting the"
+        echo "      first $MAX_JOBS. MAX_JOBS=$TOTAL to cover them all."
+        echo
+        TARGETS=("${TARGETS[@]:0:$MAX_JOBS}")
+    fi
+
+    if [[ "$BY_TYPE" == "1" ]]; then
+        echo "Submitting one probe per CARD TYPE (${#TARGETS[@]}). This is a"
+        echo "sample, not a survey -- driver version and the EGL vendor JSON"
+        echo "are per node. Use --survey for every node."
+    else
+        echo "Submitting one probe per GPU NODE (${#TARGETS[@]})."
+    fi
+    echo "Each is 4 cpus / 8G / 1 gpu / 10 min, and queues for its own node."
+    echo
+    printf '  %-12s %-26s %-10s %s\n' NODE GRES STATE JOB
+    ok=0
+    for row in "${TARGETS[@]}"; do
+        node="$(printf '%s' "$row" | cut -d'|' -f1)"
+        gres="$(printf '%s' "$row" | cut -d'|' -f2)"
+        state="$(printf '%s' "$row" | cut -d'|' -f3)"
+        # First line only: a multi-line scheduler complaint would otherwise
+        # break the one-row-per-node shape this table is read as.
+        out="$(sbatch --nodelist="$node" --parsable slurm/gl_probe.sh 2>&1 \
+               | head -1 || true)"
+        # --parsable gives a bare job id on success; anything else is the
+        # scheduler's complaint and is worth printing verbatim.
+        case "$out" in
+            [0-9]*) ok=$(( ok + 1 )) ;;
+        esac
+        printf '  %-12s %-26s %-10s %s\n' "$node" "$gres" "$state" "$out"
     done
     echo
-    echo "When they land, the one line per node that answers it:"
-    echo "  grep -h VGL-RESULT slurm/logs/glprobe-*.out"
+    echo "$ok of ${#TARGETS[@]} submitted."
+    echo
+    echo "When they land, the table -- one row per node:"
+    echo "  grep -h VGL-RESULT slurm/logs/glprobe-*.out | sort -u"
+    echo
+    echo "A row whose renderer names the card is a node where Webots can"
+    echo "render on the GPU with no root. A row saying llvmpipe is a node"
+    echo "where software rendering is all there is. Nodes missing from the"
+    echo "table either have not run yet or failed before section 4 --"
+    echo "  grep -l 'VGL-RESULT' slurm/logs/glprobe-*.out   to see which did."
     exit 0
 fi
 
@@ -126,11 +219,16 @@ NODE="$(hostname -s 2>/dev/null || echo unknown)"
 # narrow enough to read.
 CARD="$(nvidia-smi -L 2>/dev/null | head -1 | sed 's/^GPU [0-9]*: //; s/ (UUID.*//' || true)"
 CARD="${CARD:-no card}"
+# On the result line too, because EGL device support is a DRIVER feature and
+# the driver is per node. A table where one node with a given card works and
+# another does not is answered by this column, not by the card name.
+DRIVER="$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -1 || true)"
+DRIVER="${DRIVER:-none}"
 echo "===================================================================="
 echo "GL probe   node $NODE   job ${SLURM_JOB_ID:-local}"
 echo "image      $SIF"
-echo "driver     $(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -1 || echo 'not reported')"
-echo "card       $(nvidia-smi -L 2>/dev/null | head -1 || echo 'none reported')"
+echo "driver     $DRIVER"
+echo "card       $CARD"
 echo "cpus       $(nproc 2>/dev/null || echo '?') cores, load $(cut -d' ' -f1-3 /proc/loadavg 2>/dev/null || echo '?')"
 echo "===================================================================="
 
@@ -224,7 +322,7 @@ echo "--- 4. GPU rendering through EGL (REALM_RENDER=vgl) ----------------"
     fi
     echo
     # One line, one marker, so --survey can grep a table out of N logs.
-    echo "  VGL-RESULT  $NODE  |  $CARD  |  $REND"
+    echo "  VGL-RESULT  $NODE | $DRIVER | $CARD | $REND"
 )
 
 echo
