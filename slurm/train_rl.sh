@@ -225,7 +225,27 @@ container_binds || exit 1
 export REALM_MAZE="$ARENA"
 ENSEMBLE="${REALM_ENSEMBLE:-data/vpce/place_fields/${ARENA}_visual.h5}"
 export REALM_ENSEMBLE="$ENSEMBLE"
-TAG="${REALM_RUN_TAG:-${ARENA}_$(echo "${REALM_ALGO:-PPO}" | tr 'A-Z' 'a-z')_s${REALM_SEED:-0}}"
+# THE RENDERER IS IN THE DEFAULT TAG, and it has to be. The output directory
+# is data/vpce/rl_runs/<tag>/ and it is REUSED: model.zip, monitor.csv,
+# result.json and the figures are all overwritten by the next run under the
+# same tag. So without this, the first `REALM_RENDER=vgl sbatch
+# slurm/train_rl.sh circ_lm8_r10` would have written over the 2026-11-24
+# software run that converged -- the baseline every renderer comparison is
+# measured against, and the only copy of it.
+#
+# The repo's own rule says a dataset collected under one renderer is not
+# comparable with one collected under the other. A shared directory is the
+# strongest possible way to break that rule, and a NOTE at the top of the
+# log was the only thing standing in its way.
+#
+# `software` adds no suffix, so every tag already on disk keeps its name and
+# nothing has to be renamed or re-run.
+_RENDER_SUFFIX=''
+case "${REALM_RENDER:-software}" in
+    software|'') ;;
+    *) _RENDER_SUFFIX="_$(printf '%s' "$REALM_RENDER" | tr -cd '[:alnum:]')" ;;
+esac
+TAG="${REALM_RUN_TAG:-${ARENA}_$(echo "${REALM_ALGO:-PPO}" | tr 'A-Z' 'a-z')_s${REALM_SEED:-0}${_RENDER_SUFFIX}}"
 export REALM_RUN_TAG="$TAG"
 OUT_DIR="data/vpce/rl_runs/$TAG"
 
@@ -418,6 +438,7 @@ timeout --signal=TERM --kill-after=60 "$WEBOTS_TIMEOUT" \
     --env REALM_ARENA_DIR="${REALM_ARENA_DIR:-}" \
     --env REALM_ENSEMBLE="$ENSEMBLE" \
     --env REALM_RUN_TAG="$TAG" \
+    --env REALM_RENDER="${REALM_RENDER:-software}" \
     --env REALM_TIMESTEPS="${REALM_TIMESTEPS:-250000}" \
     --env REALM_MAX_STEPS="${REALM_MAX_STEPS:-200}" \
     --env REALM_ALGO="${REALM_ALGO:-PPO}" \

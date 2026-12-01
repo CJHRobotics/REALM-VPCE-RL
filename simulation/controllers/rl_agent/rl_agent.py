@@ -31,6 +31,7 @@ without editing anything. They are read once, at the top, and echoed:
     REALM_ESR_WINDOW   trailing episodes the means run over    (100)
     REALM_MIN_PER_START episodes a start needs to be judged    (10)
     REALM_DEVICE      cpu or cuda for the network             (cpu)
+    REALM_RENDER      what drew the frames, for the record    (software)
     REALM_LOG_EVERY   episodes between progress lines         (10)
     REALM_SB3_VERBOSE 1 restores SB3's own per-iteration table (0)
 
@@ -133,6 +134,14 @@ MAX_EPISODES = int(os.environ.get('REALM_MAX_EPISODES', 1000))
 ESR_THRESHOLD = float(os.environ.get('REALM_ESR_THRESHOLD', 1.0))
 ESR_WINDOW = int(os.environ.get('REALM_ESR_WINDOW', 100))
 MIN_PER_START = int(os.environ.get('REALM_MIN_PER_START', 10))
+# What drew the frames. The controller cannot influence this -- the renderer
+# is chosen on the host, by render_mode() in slurm/_webots_env.sh, before
+# Webots starts -- so it is recorded and nothing more. It belongs in
+# config.json because the repo's own rule is that a dataset collected under
+# one renderer is not comparable with one collected under the other, and
+# until now the only place that said which was the job log, which is not
+# shipped with the run and is not read by analysis/compare_runs.py.
+RENDER = os.environ.get('REALM_RENDER', 'software')
 # Episodes between progress lines. 0 silences them.
 LOG_EVERY = int(os.environ.get('REALM_LOG_EVERY', 10))
 # SB3's own table is off by default. It printed twenty-two rows per
@@ -152,6 +161,7 @@ TAG = os.environ.get(
 OUT_DIR = f'data/vpce/rl_runs/{TAG}'
 os.makedirs(OUT_DIR, exist_ok=True)
 
+print(f'renderer: {RENDER}', flush=True)
 print(f'maze={MAZE}  algo={ALGO}  teleport={TELEPORT}  '
       f'shaping={SHAPING}  turn={TURN}  step={STEP_COST}  '
       f'seed={SEED}', flush=True)
@@ -252,6 +262,7 @@ with open(f'{OUT_DIR}/config.json', 'w') as f:
                    esr_threshold=ESR_THRESHOLD, esr_window=ESR_WINDOW,
                    min_per_start=MIN_PER_START,
                    log_every=LOG_EVERY, sb3_verbose=SB3_VERBOSE,
+                   renderer=RENDER,
                    hyperparameters=algo_kwargs(ALGO)), f, indent=2)
 
 
