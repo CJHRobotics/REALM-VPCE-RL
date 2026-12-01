@@ -54,6 +54,28 @@
 # context or a CUDA context, so asking for a card would queue it behind the
 # jobs that need one and hold the card while mksquashfs ran. It is the one
 # piece of this pipeline that touches the image and wants no GPU at all.
+#
+# --mem IS RAM, AND RAM IS NOT THE CONSTRAINT. mksquashfs wants a gigabyte or
+# two of it and has sixteen. What ran out on GPU22 in job 650245 was FREE
+# DISK on /tmp -- 1 GB -- and no amount of --mem buys disk.
+#
+# SLURM's knob for that is `--tmp=<size>`: a minimum of free space in the
+# node's TmpFS, used as a scheduling constraint, so the job only lands on a
+# node that has it. It is NOT set here on purpose. It only works where the
+# cluster tracks TmpDisk per node, and where it does not the job pends
+# forever with Reason=Resources instead of failing in a way anyone would
+# read as "this flag does nothing here". Check before relying on it:
+#
+#     sinfo -N -o '%n %d' | sort -u -k2 -n | tail
+#
+# %d is TmpDisk in MB. All zeros means the cluster is not tracking it and
+# --tmp cannot help. Nonzero means it can, and then:
+#
+#     sbatch --tmp=16G container/pull.sh
+#
+# Either way the script does not depend on it: pick_build_dir() below tries
+# a list of directories and takes the first with room, ending at
+# $HOME/.sing-build, which is NFS and slower but always there.
 
 set -euo pipefail
 
@@ -88,16 +110,80 @@ REF="docker://${REALM_IMAGE_REPO}:${REALM_IMAGE_TAG}"
 # This one holds the COMPRESSED blobs, written once, so NFS costs little.
 export SINGULARITY_CACHEDIR="${SINGULARITY_CACHEDIR:-$HOME/.sing-cache}"
 
-# The build directory is the expensive one: the layers are unpacked into it
-# in full and then compressed out of it, several GB each way. It must be
-# LOCAL DISK. $HOME is NFS here, so leaving singularity to its default would
-# push every byte over the network twice and can hit the home quota.
+# THE BUILD DIRECTORY IS THE EXPENSIVE ONE. The layers are unpacked into it
+# in full, then mksquashfs compresses them back out of it and writes the
+# .sif there before moving it to the destination -- so the peak is the whole
+# rootfs plus the image, and for Webots that is several GB.
 #
-# SLURM_TMPDIR when the scheduler provides one, /tmp otherwise -- which is
-# local on these nodes, and is where the login-node run was already going
-# (the "nodev mount option set on /tmp" warning names it).
-export SINGULARITY_TMPDIR="${SINGULARITY_TMPDIR:-${SLURM_TMPDIR:-/tmp}}"
+# It was /tmp, on the grounds that /tmp is local disk and $HOME is NFS. Both
+# true, and not enough: job 650245 landed on GPU22, where /tmp had 1 GB
+# free. A compute node's /tmp is small and it is shared with every other job
+# on the node, so its free space is not a property of the cluster -- it is
+# whatever the neighbours left.
+#
+# So: try a list and take the first with room. A candidate that does not
+# exist is skipped, which is how this stays honest about a filesystem layout
+# nothing here actually knows. $HOME is last because it is NFS and
+# quota-limited -- the quota that filled when a venv was built inside the
+# image -- but it is the one place that is always there.
+NEED_GB="${NEED_GB:-8}"
+
+# Free GB on the filesystem holding $1, or empty if it cannot be read. One
+# helper, so every figure printed below rounds the same way; the header and
+# the pre-check used %.0f and %d and disagreed with each other by a gigabyte
+# on the same directory, which read as the number changing.
+avail_gb() {
+    [[ -d "$1" ]] || return 0
+    df -k "$1" 2>/dev/null | awk 'NR==2 {printf "%d", $4/1048576}' || true
+}
+
+# First candidate with NEED_GB free; failing that, the roomiest of them, so
+# the error below can say how far short the best case was.
+pick_build_dir() {
+    local c free best='' best_free=-1
+    for c in "$@"; do
+        [[ -n "$c" ]] || continue
+        # Create it only where the PARENT already exists. `mkdir -p
+        # /scratch/$USER` on a node with no /scratch would either fail
+        # harmlessly or, with permission, leave a stray top-level directory
+        # behind on someone else's machine.
+        if [[ ! -d "$c" && -d "$(dirname "$c")" && -w "$(dirname "$c")" ]]; then
+            mkdir -p "$c" 2>/dev/null || true
+        fi
+        [[ -d "$c" && -w "$c" ]] || continue
+        free="$(avail_gb "$c")"
+        [[ -n "$free" ]] || continue
+        echo "  tried $c: ${free} GB free" >&2
+        if [[ "$free" -ge "$NEED_GB" ]]; then
+            printf '%s' "$c"
+            return 0
+        fi
+        if [[ "$free" -gt "$best_free" ]]; then
+            best="$c"; best_free="$free"
+        fi
+    done
+    printf '%s' "$best"
+    return 0
+}
+
+if [[ -z "${SINGULARITY_TMPDIR:-}" ]]; then
+    echo "choosing a build directory with at least ${NEED_GB} GB:"
+    SINGULARITY_TMPDIR="$(pick_build_dir \
+        "${SLURM_TMPDIR:-}" \
+        "${SCRATCH:-}" \
+        "/scratch/$USER" \
+        "/localscratch/$USER" \
+        "/local/$USER" \
+        /tmp \
+        "$HOME/.sing-build")"
+    if [[ -z "$SINGULARITY_TMPDIR" ]]; then
+        echo "ERROR: no writable build directory found at all." >&2
+        echo "       SINGULARITY_TMPDIR=/path/with/room sbatch container/pull.sh" >&2
+        exit 1
+    fi
+fi
 mkdir -p "$SINGULARITY_TMPDIR"
+export SINGULARITY_TMPDIR
 
 if [[ ! -x "$SINGULARITY" ]]; then
     echo "ERROR: no singularity at $SINGULARITY." >&2
@@ -109,7 +195,8 @@ echo "===================================================================="
 echo "image : $REF"
 echo "to    : $SIF"
 echo "cache : $SINGULARITY_CACHEDIR"
-echo "build : $SINGULARITY_TMPDIR  ($(df -k "$SINGULARITY_TMPDIR" 2>/dev/null | awk 'NR==2{printf "%.0f GB free", $4/1048576}' || echo 'size unknown'))"
+echo "build : $SINGULARITY_TMPDIR  ($(avail_gb "$SINGULARITY_TMPDIR") GB free, need ${NEED_GB})"
+echo "dest  : $(dirname "$SIF")  ($(avail_gb "$(dirname "$SIF")") GB free)"
 # An if, not a ${:+}${:-} pair: with the variable SET, `:+` gives the
 # message and `:-` then gives the VALUE, so the job id printed twice.
 if [[ -n "${SLURM_JOB_ID:-}" ]]; then
@@ -142,6 +229,33 @@ if [[ -d "$SINGULARITY_CACHEDIR" ]]; then
         || rm -rf "$SINGULARITY_CACHEDIR"
 fi
 
+# STOP BEFORE THE DOWNLOAD, not after. This was a warning, which is the
+# wrong call: the layers are fetched first and the unpack fails afterwards,
+# so a run that was never going to fit still costs the whole download and
+# then dies with a disk-space error from inside mksquashfs -- which is not
+# obviously about disk space when you read it.
+AVAIL_GB="$(avail_gb "$SINGULARITY_TMPDIR")"
+if [[ -n "$AVAIL_GB" && "$AVAIL_GB" -lt "$NEED_GB" ]]; then
+    {
+        echo "ERROR: $SINGULARITY_TMPDIR has ${AVAIL_GB} GB free, and the"
+        echo "       build needs about ${NEED_GB}. Webots unpacks to several GB"
+        echo "       and the .sif is written there before being moved."
+        echo
+        echo "       Every candidate is listed above with its free space. A"
+        echo "       compute node's /tmp is shared with the other jobs on it,"
+        echo "       so this is not the same node to node."
+        echo
+        echo "       Point it somewhere with room:"
+        echo "         SINGULARITY_TMPDIR=\$HOME/.sing-build sbatch container/pull.sh"
+        echo "       or lower the estimate if you believe it:"
+        echo "         NEED_GB=4 sbatch container/pull.sh"
+        echo
+        echo "       On \$HOME, df reports the FILESYSTEM and not your quota,"
+        echo "       so it can look roomy and still refuse partway through."
+    } >&2
+    exit 1
+fi
+
 # "Creating SIF file..." IS SILENT AND IT IS NOT HUNG. After the layers
 # unpack, singularity runs mksquashfs over the whole rootfs -- several GB
 # once Webots is in it -- single-threaded, with no progress output and no
@@ -157,19 +271,6 @@ echo "Pulling. The layer copy reports progress; the 'Creating SIF file...'"
 echo "step afterwards prints NOTHING for several minutes while mksquashfs"
 echo "compresses a few GB. That is not a hang -- let it finish."
 echo
-# An image unpacks to several GB before it is compressed, and running out
-# part way through wastes the whole download. Checked rather than assumed,
-# and a warning rather than a refusal: the real requirement depends on the
-# image and this should not be the thing that stops a legitimate pull.
-AVAIL_GB="$(df -k "$SINGULARITY_TMPDIR" 2>/dev/null \
-            | awk 'NR==2{printf "%d", $4/1048576}' || echo '')"
-if [[ -n "$AVAIL_GB" && "$AVAIL_GB" -lt 10 ]]; then
-    echo "WARNING: only ${AVAIL_GB} GB free on $SINGULARITY_TMPDIR."
-    echo "         Webots unpacks to several GB before it is compressed."
-    echo "         SINGULARITY_TMPDIR=/path/with/room if this runs out."
-    echo
-fi
-
 "$SINGULARITY" pull "$SIF" "$REF"
 
 echo
