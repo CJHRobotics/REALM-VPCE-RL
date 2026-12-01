@@ -177,6 +177,8 @@ timeout --signal=TERM --kill-after=60 "$WEBOTS_TIMEOUT" \
     --env REALM_MASK_STEPS="${REALM_MASK_STEPS:-300}" \
     --env REALM_MASK_REF="${REALM_MASK_REF:-uniform}" \
     --env REALM_MASK_CAP="${REALM_MASK_CAP:-400}" \
+    --env REALM_SAVE_PANO="${REALM_SAVE_PANO:-1}" \
+    --env REALM_PANO_QUALITY="${REALM_PANO_QUALITY:-88}" \
     --env LP_NUM_THREADS="$LP_NUM_THREADS" \
     "$SIF" \
     xvfb-run -n "$XVFB_DISPLAY" -s "-screen 0 $XVFB_SCREEN" \
@@ -196,16 +198,38 @@ ls -lh "$OUT_DIR/" 2>/dev/null || echo "(nothing in $OUT_DIR)"
 # Only files this job wrote: the output directory is reused per run tag,
 # and a job that produces nothing would otherwise mail the previous run's
 # CSVs as its own. See the same fix in train_rl.sh.
+#
+# observations.npz IS ON THIS LIST, and has to be: analysis/mask_state_figure.py
+# cannot draw a single panel without it, so a run whose CSVs arrive without it
+# can be summarised but not plotted. That is why the only mask_process.png in
+# the repo came off a 14-state laptop run while the 207-state cluster run has
+# none. About 5 KB a state, so a full run is around a megabyte against
+# send_email's 18 MB budget -- and if it ever does not fit, send_email names it
+# in the [report] line rather than dropping it silently.
 ATTACH=()
-for f in "$OUT_DIR/mask_steps.csv" "$OUT_DIR/mask_cells.csv" "$OUT_DIR/config.json"; do
+for f in "$OUT_DIR/mask_steps.csv" "$OUT_DIR/mask_cells.csv" \
+         "$OUT_DIR/config.json" "$OUT_DIR/observations.npz"; do
     [[ -f "$f" ]] || continue
     if [[ ! "$f" -nt "$T_MARK" ]]; then
-        echo "  skipping $(basename "$f"): older than this job, left by an "\
-             "earlier one"
+        echo "  skipping $(basename "$f"): older than this job, left by an earlier one"
         continue
     fi
     ATTACH+=("$f")
 done
+
+# The panoramas are the one output too big to mail -- tens of megabytes of
+# JPEG against an 18 MB budget -- so the job says how to fetch them instead
+# of failing to send them.
+if [[ -d "$OUT_DIR/pano" ]]; then
+    N_PANO=$(find "$OUT_DIR/pano" -name '*.jpg' | wc -l | tr -d ' ')
+    SZ_PANO=$(du -sh "$OUT_DIR/pano" 2>/dev/null | cut -f1)
+    echo
+    echo "--- camera strips: $N_PANO states, $SZ_PANO (not mailed) ---"
+    echo "  Pull them down, then render and encode locally:"
+    echo "    scp -r '$USER@gaivi.cse.usf.edu:$REPO_DIR/$OUT_DIR' data/vpce/mask_probe/"
+    echo "    python analysis/mask_state_figure.py --run $TAG --all"
+    echo "    python analysis/mask_video.py --run $TAG"
+fi
 
 "$PYTHON_BIN" - "$ARENA" "$TAG" "$STATUS" "$ELAPSED" "$OUT_DIR" \
     "${ATTACH[@]+"${ATTACH[@]}"}" <<'PYMAIL'

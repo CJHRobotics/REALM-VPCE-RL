@@ -26,6 +26,10 @@ WHAT COMES OUT
                           did, how many cells the set needed, and the scale
                           composition of that set.
   <out>/observations.npz  every observation vector, pose and action.
+  <out>/pano/<start>_<step>.jpg
+                          the eight camera frames that observation was
+                          built from, stitched into one world-aligned
+                          strip. Off with REALM_SAVE_PANO=0.
 
 The .npz is there so the mask can be recomputed at other settings without
 re-running the simulator -- the lambda, the reference, the cap are all
@@ -49,6 +53,8 @@ those rows can be excluded from anything that treats a centroid as a place.
     REALM_MASK_STEPS  optimiser iterations        (300)
     REALM_MASK_REF    uniform or zero             (uniform)
     REALM_MASK_CAP    give up past this many      (400)
+    REALM_SAVE_PANO   1 writes the camera strips  (1)
+    REALM_PANO_QUALITY  JPEG quality              (88)
 """
 
 import json
@@ -137,7 +143,11 @@ print(f'mask     : l1={L1:g} steps={OPT_STEPS} ref={REF} cap={CAP}', flush=True)
 print(f'motion   : {"driving" if DRIVE else "teleporting (as trained)"}',
       flush=True)
 
-observer = VpceObserver(ENSEMBLE)
+SAVE_PANO = os.environ.get('REALM_SAVE_PANO', '1') == '1'
+PANO_QUALITY = int(os.environ.get('REALM_PANO_QUALITY', 88))
+PANO_DIR = f'{OUT_DIR}/pano'
+
+observer = VpceObserver(ENSEMBLE, keep_images=SAVE_PANO)
 if observer.n_cells != len(bank):
     die(f'ERROR: the ensemble has {observer.n_cells} cells and the bank has '
         f'{len(bank)}. They are not from the same fit.')
@@ -167,6 +177,46 @@ starts = ([int(s) for s in os.environ['REALM_STARTS'].split(',')]
 cell_rows, step_rows, obs_log = [], [], []
 t_start = time.time()
 
+if SAVE_PANO:
+    os.makedirs(PANO_DIR, exist_ok=True)
+    import cv2
+    # Clear first. The output directory is reused per run tag, and a
+    # shorter run leaving a longer one's strips behind would put frames
+    # from two different runs in one video, in step order, looking
+    # entirely plausible. The same reuse already mailed a stale
+    # result.json as its own once -- see the ATTACH note in train_rl.sh.
+    stale = [f for f in os.listdir(PANO_DIR) if f.endswith('.jpg')]
+    for f in stale:
+        os.remove(f'{PANO_DIR}/{f}')
+    if stale:
+        print(f'cleared {len(stale)} strips from an earlier run under this tag',
+              flush=True)
+
+
+def save_panorama(start_index, step):
+    """The eight frames this observation was built from, as one strip.
+
+    Written per state rather than into the .npz: 8 x 224 x 224 x 3 is 1.2 MB
+    raw, so 207 states would be a 250 MB array that compresses badly because
+    it is photographs. As JPEG the same run is tens of megabytes and every
+    frame can be looked at on its own.
+
+    THE STRIP IS WORLD-ALIGNED. THETAS are absolute rotations, so tile i is
+    the view toward bearing i at every state, and tile i of one state is
+    comparable with tile i of the next. That is what makes a flip-book of
+    these readable as motion rather than as the robot spinning.
+    """
+    imgs = observer.last_images
+    if not imgs:
+        return None
+    strip = np.concatenate([np.asarray(im) for im in imgs], axis=1)
+    path = f'{PANO_DIR}/{start_index}_{step:04d}.jpg'
+    # cv2 writes BGR; the frames are RGB.
+    cv2.imwrite(path, strip[:, :, ::-1],
+                [int(cv2.IMWRITE_JPEG_QUALITY), PANO_QUALITY])
+    return path
+
+
 for start_index in starts:
     obs, info = env.reset(options={'start_index': start_index}
                           if start_index >= 0 else None)
@@ -183,6 +233,11 @@ for start_index in starts:
         cells = got['cells']
 
         obs_log.append(np.asarray(obs, dtype=np.float32))
+        # Whatever produced `obs` is still on the observer, so this is the
+        # view the activations above were computed from -- not a re-render
+        # of the same pose.
+        if SAVE_PANO:
+            save_panorama(start_index, step)
 
         sub = bank.iloc[cells] if len(cells) else bank.iloc[[]]
         d_goal = np.hypot(sub['centroid_x'] - GOAL[0], sub['centroid_y'] - GOAL[1])
@@ -264,4 +319,9 @@ print(f'\n{len(step_rows)} states over {len(starts)} start(s), '
 print(f'  -> {cells_csv}  ({len(cell_rows)} rows)', flush=True)
 print(f'  -> {steps_csv}', flush=True)
 print(f'  -> {OUT_DIR}/observations.npz', flush=True)
+if SAVE_PANO:
+    n_pano = len([f for f in os.listdir(PANO_DIR) if f.endswith('.jpg')])
+    mb = sum(os.path.getsize(f'{PANO_DIR}/{f}')
+             for f in os.listdir(PANO_DIR)) / 1e6
+    print(f'  -> {PANO_DIR}/  ({n_pano} strips, {mb:.0f} MB)', flush=True)
 quit_webots(0)

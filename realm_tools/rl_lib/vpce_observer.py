@@ -62,13 +62,26 @@ class VpceObserver:
         Passed to the ensemble. 'row' makes each observation a population
         code summing to 1, which keeps the observation bounded in [0, 1] and
         is what the Box space in WebotsEnv assumes.
+    keep_images : bool
+        Hold the frames the last observation was built from on
+        `last_images`, one per heading in THETAS. Off by default: only the
+        mask probe wants them, and only so its figure can show the camera
+        strip the activations actually came from.
     """
 
-    def __init__(self, ensemble, normalize='row'):
+    def __init__(self, ensemble, normalize='row', keep_images=False):
         if isinstance(ensemble, str):
             ensemble = VisualPlaceCellEnsemble.load(ensemble)
         self.ensemble = ensemble
         self.normalize = normalize
+        # OFF for training, where 1.2 MB of frames held across a step buys
+        # nothing. The mask probe turns it on because the figure it draws
+        # has the camera strip at the top, and a second capture to get
+        # those frames back would be a second render of the same state --
+        # and so, under a stochastic renderer, not the same frames the
+        # activations came from.
+        self.keep_images = keep_images
+        self.last_images = None
 
         if self.ensemble.channels is None or self.ensemble.scales is None:
             raise ValueError(
@@ -176,6 +189,8 @@ class VpceObserver:
         if len(images) != len(THETAS):
             raise RuntimeError(f'expected {len(THETAS)} headings, '
                                f'got {len(images)}')
+        if self.keep_images:
+            self.last_images = images
         t_capture = time.perf_counter()
 
         per_heading = [extract_feature_dict(img, **self._flags) for img in images]
