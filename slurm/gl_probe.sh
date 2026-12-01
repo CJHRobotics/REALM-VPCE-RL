@@ -221,7 +221,13 @@ if [[ "${1:-}" == "--survey" || "${1:-}" == "--survey-types" ]]; then
     echo "$ok of ${#TARGETS[@]} submitted."
     echo
     echo "When they land, the table -- one row per node:"
-    echo "  grep -h '^VGL-RESULT' slurm/logs/glprobe-*.out | sort -u"
+    echo "  grep -H '^VGL-RESULT' slurm/logs/glprobe-*.out | sort -t- -k2 -n"
+    echo
+    echo "-H, not -h: this directory keeps EVERY survey, and the ones from"
+    echo "before the image had VirtualGL in it say SKIPPED. Without the job"
+    echo "id in each row, two runs' results are indistinguishable. For the"
+    echo "latest run alone:"
+    echo "  grep -h '^VGL-RESULT' \$(ls -t slurm/logs/glprobe-*.out | head -${#TARGETS[@]})"
     echo
     echo "A row whose renderer names the card is a node where Webots can"
     echo "render on the GPU with no root. A row saying llvmpipe is a node"
@@ -388,5 +394,5 @@ echo "  section 3 differs with and without --nv would be news."
 echo
 echo "  Run it everywhere, not here:  bash slurm/gl_probe.sh --survey"
 echo "  Then the table, one row per card type:"
-echo "    grep -h '^VGL-RESULT' slurm/logs/glprobe-*.out"
+echo "    grep -H '^VGL-RESULT' slurm/logs/glprobe-*.out | sort -t- -k2 -n"
 echo "===================================================================="
