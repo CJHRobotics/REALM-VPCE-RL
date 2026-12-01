@@ -79,6 +79,21 @@ if [[ -d "$SINGULARITY_CACHEDIR" ]]; then
         || rm -rf "$SINGULARITY_CACHEDIR"
 fi
 
+# "Creating SIF file..." IS SILENT AND IT IS NOT HUNG. After the layers
+# unpack, singularity runs mksquashfs over the whole rootfs -- several GB
+# once Webots is in it -- single-threaded, with no progress output and no
+# further log line until it finishes. Several minutes on a login node is
+# normal, and it looked enough like a hang to stop a run and ask.
+#
+# To check from another shell that it is working rather than stuck:
+#   ps -o pid,etime,pcpu,args -u "$USER" | grep -i mksquashfs
+# ~100% CPU means it is compressing. The source is under
+# /tmp/build-temp-*/rootfs, and `du -sh` on it says how much is left to do.
+echo
+echo "Pulling. The layer copy reports progress; the 'Creating SIF file...'"
+echo "step afterwards prints NOTHING for several minutes while mksquashfs"
+echo "compresses a few GB. That is not a hang -- let it finish."
+echo
 "$SINGULARITY" pull "$SIF" "$REF"
 
 echo
