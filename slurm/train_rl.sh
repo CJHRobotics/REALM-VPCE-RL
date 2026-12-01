@@ -15,6 +15,19 @@
 #   REALM_TIMESTEPS=200000 sbatch slurm/train_rl.sh circ_lm8_r10
 #   REALM_ALGO=PPO REALM_SEED=1 sbatch slurm/train_rl.sh circ_lm8_r10
 #   REALM_MAX_EPISODES=3000 sbatch slurm/train_rl.sh circ_lm8_r10
+#   sbatch --exclusive slurm/train_rl.sh circ_lm8_r10   # when a run came back slow
+#
+# LEAVE REALM_DEVICE ALONE for this job. It defaults to cpu, which passes no
+# gpu arguments to singularity at all, and that is the configuration the
+# 2026-11-24 run converged under. REALM_DEVICE=cuda moves a policy network
+# that is 0.15 ms of a ~118 ms step onto a card; it is harmless to rendering
+# and useless to the run.
+#
+# What DOES decide the run's speed is the node, because llvmpipe rasterises
+# on the CPU: 158 ms a frame on the Xeon E5-2620 v4 machines, 15 ms on EPYC,
+# 24 s under contention. --exclusive removes the contention. Getting the
+# rendering onto the card removes the rest, and
+# `bash slurm/gl_probe.sh --survey` asks every card type whether it can.
 #   bash slurm/train_rl.sh --submit circ_lm8_r10   # DQN and PPO x 3 seeds
 #
 # WHEN A RUN STOPS. Every episode is scored by its EXTRA-STEP RATIO,
@@ -46,6 +59,19 @@
 # 10-step optimum -- and failure is already inside the metric at a rate no
 # window of failures can average away. The step ceiling is a backstop
 # against a pathological run choosing its own walltime, nothing more.
+#
+# WHAT THE LOG SAYS WHILE IT RUNS. A line every REALM_LOG_EVERY episodes
+# (10) with the episodes used against the budget, the pooled window mean
+# ESR and the worst start's, the trailing success rate, episode length and
+# reward, and an eta for exhausting the episode budget at the recent rate.
+# Every REALM_ESR_WINDOW episodes it adds the per-start breakdown and the
+# optimiser diagnostics. So `cat`ing this file says how far along the run
+# is and how close it is to its own stopping rule.
+#
+# SB3's own table is off (REALM_SB3_VERBOSE=1 brings it back). It printed
+# twenty-two rows per iteration, most of them hyperparameters that
+# agents.py sets and config.json records, and it did not contain either of
+# the two numbers that end the run.
 #
 # Either way the run then draws final_paths.png -- the routes the policy
 # actually takes. A failure has a shape, so that figure is drawn whether
@@ -83,21 +109,50 @@
 # back slow. It is not the default because it holds a whole GPU node and
 # queues accordingly, and most runs do not need it.
 #SBATCH --mem=32G
-#SBATCH --gres=gpu:1
-#SBATCH --exclude=GPU1,GPU2,GPU45,GPU46,GPU47,GPU48,GPU49,GPU53
+#SBATCH --gres=gpu:1080Ti:1
+#SBATCH --exclude=GPU9,GPU22
+#
+# THE EXCLUSION IS BROKEN NODES, NOT CARD CAPABILITY -- a different thing
+# from the --exclude=GPU1,GPU2,GPU45,... list that --gres=gpu:1080Ti:1
+# replaced, and it is meant to be temporary.
+#
+# GPU9 and GPU22 cannot resolve this account. singularity calls getpwuid()
+# and stops with "unknown userid 2281533" before loading anything, so no
+# container runs there at all. Measured 2026-11-30: every section of
+# gl_probe.sh failed on both (jobs 650497, 650498), while GPU3, GPU4, GPU6
+# and GPU8 ran the same .sif from the same NFS path and reported the card as
+# their renderer. Two of six nodes means a third of submissions thrown away.
+#
+# REMOVE THIS once the admins fix SSSD there. To test whether they have:
+#
+#     srun --nodelist=GPU9 --gres=gpu:1080Ti:1 --time=00:02:00 \
+#          getent passwd "$(id -u)"
+#
+# Output means fixed; empty means still broken. check_account() in
+# slurm/_webots_env.sh reports the same thing from inside a job, so a stale
+# exclusion here costs queue breadth and never correctness.
 #SBATCH --output=slurm/logs/%x-%j.out
 #SBATCH --error=slurm/logs/%x-%j.err
 #SBATCH --mail-type=END,FAIL
 #SBATCH --mail-user=chamilton4@usf.edu
 #
-# The exclusions are BACK, unlike fit_place_fields.sh. That job did matrix
-# arithmetic and wanted the compute-only cards; this one renders through
-# GLX, and a card with no display engine cannot provide it -- an A100, H100
-# or L40S drops to llvmpipe at 15-158 ms per render against 2.1 ms. At eight
-# renders per environment step that is the difference between a run and a
-# timeout. The exclusion is the whole guard now: there is no pre-flight
-# renderer check, because the one there used to be caused more software
-# rendering than it ever reported.
+# ONE CARD: --gres=gpu:1080Ti:1, the six 1080 Ti nodes. fit_place_fields.sh
+# deliberately does NOT do this -- it is matrix arithmetic and wants the
+# compute-only cards -- but every job with Webots in it asks for this one
+# type now, so a sweep's timings are comparable across its arms by
+# construction instead of by luck in what the queue handed over.
+#
+# It replaced `--gres=gpu:1` with an --exclude list of the compute-only
+# cards, whose stated reason was that "this one renders through GLX". It
+# does not; it renders in software, and has since the renderer changed. So
+# the list was keeping the job off the A100s for a property nothing used,
+# while leaving the slow Xeon nodes -- the ones that actually cost 10x -- in
+# play. See REALM_CARD_MATCH in slurm/_webots_env.sh.
+#
+# There is still no pre-flight renderer check, and that is separate: the one
+# there used to be caused more software rendering than it ever reported.
+# preflight() prints the card and warns if it is not a 1080 Ti; it cannot
+# stop the job.
 #
 # Time. Per step: 8 renders, 8 HOG extractions, a teleport and the sensor
 # steps around it. Call it 50-100 ms with hardware GL, so 100k steps is
@@ -157,18 +212,40 @@ REPO_DIR="${SLURM_SUBMIT_DIR:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && 
 cd "$REPO_DIR"
 mkdir -p slurm/logs data/vpce/rl_runs
 
-SIF="${WEBOTS_SIF:-$REPO_DIR/webots_r2025a.sif}"
 SINGULARITY=/apps/singularity/bin/singularity
 
 # shellcheck disable=SC1091
 source "$REPO_DIR/slurm/_webots_env.sh"
+# Names the .sif from container/image.env, the same file
+# container/pull.sh reads. WEBOTS_SIF still overrides it.
+resolve_sif
 resolve_python
 container_binds || exit 1
 
 export REALM_MAZE="$ARENA"
 ENSEMBLE="${REALM_ENSEMBLE:-data/vpce/place_fields/${ARENA}_visual.h5}"
 export REALM_ENSEMBLE="$ENSEMBLE"
-TAG="${REALM_RUN_TAG:-${ARENA}_$(echo "${REALM_ALGO:-PPO}" | tr 'A-Z' 'a-z')_s${REALM_SEED:-0}}"
+# THE RENDERER IS IN THE DEFAULT TAG, and it has to be. The output directory
+# is data/vpce/rl_runs/<tag>/ and it is REUSED: model.zip, monitor.csv,
+# result.json and the figures are all overwritten by the next run under the
+# same tag. So without this, the first `REALM_RENDER=vgl sbatch
+# slurm/train_rl.sh circ_lm8_r10` would have written over the 2026-11-24
+# software run that converged -- the baseline every renderer comparison is
+# measured against, and the only copy of it.
+#
+# The repo's own rule says a dataset collected under one renderer is not
+# comparable with one collected under the other. A shared directory is the
+# strongest possible way to break that rule, and a NOTE at the top of the
+# log was the only thing standing in its way.
+#
+# `software` adds no suffix, so every tag already on disk keeps its name and
+# nothing has to be renamed or re-run.
+_RENDER_SUFFIX=''
+case "${REALM_RENDER:-software}" in
+    software|'') ;;
+    *) _RENDER_SUFFIX="_$(printf '%s' "$REALM_RENDER" | tr -cd '[:alnum:]')" ;;
+esac
+TAG="${REALM_RUN_TAG:-${ARENA}_$(echo "${REALM_ALGO:-PPO}" | tr 'A-Z' 'a-z')_s${REALM_SEED:-0}${_RENDER_SUFFIX}}"
 export REALM_RUN_TAG="$TAG"
 OUT_DIR="data/vpce/rl_runs/$TAG"
 
@@ -220,15 +297,50 @@ echo "Algo    : ${REALM_ALGO:-PPO}   seed=${REALM_SEED:-0}"
 echo "Stop at : every start under ${REALM_ESR_THRESHOLD:-1.0} extra steps per optimal step,"
 echo "          averaged over the last ${REALM_ESR_WINDOW:-100} episodes"
 echo "Budget  : ${REALM_MAX_EPISODES:-1000} episodes   (${REALM_TIMESTEPS:-250000} steps as a backstop)"
+echo "Logging : a line every ${REALM_LOG_EVERY:-10} episodes, per start every ${REALM_ESR_WINDOW:-100}   (SB3 table: ${REALM_SB3_VERBOSE:-0})"
 echo "Teleport: ${REALM_TELEPORT:-1}   shaping=${REALM_SHAPING:-0}   turn=${REALM_TURN:-0}   step=${REALM_STEP_COST:--0.03}"
 echo "Image   : $SIF"
 # Recorded because it is provenance, not configuration: a dataset
 # collected under one renderer is not comparable with one collected
 # under the other, and the job log is the only place that says which.
 echo "Render  : ${REALM_RENDER:-software}${VGL[0]:+   (${VGL[*]})}"
+# What the policy network runs on, which is a SEPARATE question from what
+# draws -- see gpu_args() in _webots_env.sh. "driver" says whether --nv was
+# passed at all, because torch seeing no card while REALM_DEVICE=cuda is the
+# exact failure this pair of lines exists to make visible.
+echo "Device  : ${REALM_DEVICE:-cpu}   driver ${GPU_ARGS[0]:-not bound}"
 echo "Python  : $PYTHON_BIN"
 echo "Binds   : ${BINDS[*]+${BINDS[*]}}${BINDS[0]:-(none needed - auto-mounted)}"
 echo "Display : :$XVFB_DISPLAY  $XVFB_SCREEN   webots port $WEBOTS_PORT"
+# WHAT ELSE IS ON THE MACHINE. A run that comes back slow is almost always
+# a busy node, and the log should say so AT THE TIME. Job 637610 ran at 24 s
+# per environment step on GPU4 against 0.10 s for the same arena two days
+# before -- 234x, identical code, identical render path -- and nothing in its
+# log recorded what else was there, so the cause had to be argued about
+# afterwards from nothing. Job 648949 then did the same thing on the same
+# node, and the same argument started again.
+#
+# The resource to watch is CPU and memory bandwidth, NOT the GPU: llvmpipe
+# rasterises on the cores, which is why this job asks for 32 of them. A GPU
+# utilisation figure here would be measuring the wrong thing entirely.
+#
+# Every substitution is guarded. squeue exits non-zero where the scheduler
+# is not reachable and `grep -c` exits 1 when it matches nothing; under
+# `set -e` one unguarded substitution in an assignment ends the job here,
+# before Webots is launched. That exact mistake cost a debugging round in
+# image_stamp(), so it is spelled out rather than remembered.
+NODE_SHORT="$(hostname -s 2>/dev/null || echo unknown)"
+# '?' where there is no scheduler, because "0 other jobs" would be a claim
+# this cannot make off a compute node and would read as reassurance.
+if command -v squeue >/dev/null 2>&1; then
+    PEERS="$(squeue -h -w "$NODE_SHORT" -o '%i' 2>/dev/null \
+             | grep -cv "^${SLURM_JOB_ID:-nojob}$" || true)"
+else
+    PEERS='?'
+fi
+echo "Sharing : ${PEERS:-?} other job(s) on $NODE_SHORT   load $(cut -d' ' -f1-3 /proc/loadavg 2>/dev/null || echo '?') over $(nproc 2>/dev/null || echo '?') cores"
+echo "          If a step is slow, this line is the first place to look --"
+echo "          sbatch --exclusive slurm/train_rl.sh $ARENA holds the node."
 echo "Started : $(date -Is)"
 echo "Git     : $(git rev-parse --short HEAD 2>/dev/null || echo 'no git')"
 echo "===================================================================="
@@ -242,6 +354,50 @@ if [[ -n "$(ls -A "$OUT_DIR" 2>/dev/null)" ]]; then
     ls -1 "$OUT_DIR" | sed 's/^/        /'
     echo "      Only files written by THIS job will be reported. Delete them"
     echo "      first if you would rather start clean."
+fi
+
+# REALM_DEVICE=cuda ON A TRAINING RUN IS ALMOST CERTAINLY A MISTAKE, and
+# this says so rather than letting it cost a walltime. The card buys nothing
+# here and SB3 states that itself on every such run -- "you are trying to run
+# PPO on the GPU, but it is primarily intended to run on the CPU when not
+# using a CNN policy" -- which matches the measurement this repo already had:
+# the network is 0.15 ms of a ~118 ms environment step, so the step is the
+# simulator and nothing else.
+#
+# IT IS NOT THAT BINDING THE DRIVER BREAKS RENDERING. That was the first
+# theory for job 648949's 4.6-18.5 s per step and job 649015 refuted it:
+# glxinfo reports the same Mesa llvmpipe, direct rendering and GL version
+# with and without `--nv`, byte for byte. GLVND picks the vendor from the X
+# server, Xvfb says Mesa, and the GL libraries `--nv` shadows are the
+# vendor-neutral dispatch. 648949 was the node -- GPU4, which had already
+# done 234x to job 637610 with nothing bound -- which is what the `Sharing`
+# line above now records at the time.
+#
+# cuda warns anyway, because it is pointless here and the warning costs
+# nothing. What is worth doing about node-dependent speed is
+# `bash slurm/gl_probe.sh --survey`, which asks every card type whether it
+# can render through EGL; see container/README.md.
+if [[ "$(printf '%s' "${REALM_DEVICE:-cpu}" | tr 'A-Z' 'a-z')" == "cuda" ]]; then
+    echo
+    echo "WARNING: REALM_DEVICE=cuda buys nothing on a TRAINING run. The policy"
+    echo "         is an MlpPolicy, so SB3 advises CPU, and the network is"
+    echo "         0.15 ms of a ~118 ms step -- the step is the simulator."
+    echo "         It does not harm rendering (job 649015 proved that), it just"
+    echo "         holds a card for no return."
+    echo
+    echo "         The configuration that converged, and the one to come back to:"
+    echo "           sbatch --exclusive slurm/train_rl.sh $ARENA"
+    echo
+    echo "         That passes NO gpu arguments at all. Do not reach for"
+    echo "         REALM_BIND_DRIVER=0 to get there: it unbinds the driver while"
+    echo "         REALM_DEVICE still says cuda, so torch is handed a card that"
+    echo "         is not there and the preflight below stops the job. Just drop"
+    echo "         REALM_DEVICE."
+    echo
+    echo "         To make the run's speed stop depending on which node SLURM"
+    echo "         gave you, the lever is the RENDERER, not the device:"
+    echo "           bash slurm/gl_probe.sh --survey"
+    echo
 fi
 
 preflight || { echo 'PREFLIGHT FAILED - not launching Webots' >&2; exit 1; }
@@ -282,6 +438,7 @@ timeout --signal=TERM --kill-after=60 "$WEBOTS_TIMEOUT" \
     --env REALM_ARENA_DIR="${REALM_ARENA_DIR:-}" \
     --env REALM_ENSEMBLE="$ENSEMBLE" \
     --env REALM_RUN_TAG="$TAG" \
+    --env REALM_RENDER="${REALM_RENDER:-software}" \
     --env REALM_TIMESTEPS="${REALM_TIMESTEPS:-250000}" \
     --env REALM_MAX_STEPS="${REALM_MAX_STEPS:-200}" \
     --env REALM_ALGO="${REALM_ALGO:-PPO}" \
@@ -296,6 +453,8 @@ timeout --signal=TERM --kill-after=60 "$WEBOTS_TIMEOUT" \
     --env REALM_ESR_WINDOW="${REALM_ESR_WINDOW:-100}" \
     --env REALM_MIN_PER_START="${REALM_MIN_PER_START:-10}" \
     --env REALM_DEVICE="${REALM_DEVICE:-cpu}" \
+    --env REALM_LOG_EVERY="${REALM_LOG_EVERY:-10}" \
+    --env REALM_SB3_VERBOSE="${REALM_SB3_VERBOSE:-0}" \
     --env LP_NUM_THREADS="$LP_NUM_THREADS" \
     "$SIF" \
     xvfb-run -n "$XVFB_DISPLAY" -s "-screen 0 $XVFB_SCREEN" \

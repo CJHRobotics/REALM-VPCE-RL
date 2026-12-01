@@ -40,15 +40,35 @@
 # back slow. It is not the default because it holds a whole GPU node and
 # queues accordingly, and most runs do not need it.
 #SBATCH --mem=32G
-#SBATCH --gres=gpu:1
-#SBATCH --exclude=GPU1,GPU2,GPU45,GPU46,GPU47,GPU48,GPU49,GPU53
+#SBATCH --gres=gpu:1080Ti:1
+#SBATCH --exclude=GPU9,GPU22
+#
+# THE EXCLUSION IS BROKEN NODES, NOT CARD CAPABILITY -- a different thing
+# from the --exclude=GPU1,GPU2,GPU45,... list that --gres=gpu:1080Ti:1
+# replaced, and it is meant to be temporary.
+#
+# GPU9 and GPU22 cannot resolve this account. singularity calls getpwuid()
+# and stops with "unknown userid 2281533" before loading anything, so no
+# container runs there at all. Measured 2026-11-30: every section of
+# gl_probe.sh failed on both (jobs 650497, 650498), while GPU3, GPU4, GPU6
+# and GPU8 ran the same .sif from the same NFS path and reported the card as
+# their renderer. Two of six nodes means a third of submissions thrown away.
+#
+# REMOVE THIS once the admins fix SSSD there. To test whether they have:
+#
+#     srun --nodelist=GPU9 --gres=gpu:1080Ti:1 --time=00:02:00 \
+#          getent passwd "$(id -u)"
+#
+# Output means fixed; empty means still broken. check_account() in
+# slurm/_webots_env.sh reports the same thing from inside a job, so a stale
+# exclusion here costs queue breadth and never correctness.
 #SBATCH --output=slurm/logs/%x-%j.out
 #SBATCH --error=slurm/logs/%x-%j.err
 #SBATCH --mail-type=END,FAIL
 #SBATCH --mail-user=chamilton4@usf.edu
 #
-# Same exclusions as training: this renders 9 frames per step through GLX,
-# and the compute-only cards cannot provide it. A step is about 0.25 s of rendering plus 0.3 s of mask optimisation,
+# Same card as training -- --gres=gpu:1080Ti:1 -- so a mask probe's timings
+# are comparable with the run it probes. A step is about 0.25 s of rendering plus 0.3 s of mask optimisation,
 # so a converged four-start run is minutes. Four hours is for the case where
 # the policy wanders to the step cap.
 # --------------------------------------------------------------------------
@@ -63,11 +83,13 @@ REPO_DIR="${SLURM_SUBMIT_DIR:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && 
 cd "$REPO_DIR"
 mkdir -p slurm/logs data/vpce/mask_probe
 
-SIF="${WEBOTS_SIF:-$REPO_DIR/webots_r2025a.sif}"
 SINGULARITY=/apps/singularity/bin/singularity
 
 # shellcheck disable=SC1091
 source "$REPO_DIR/slurm/_webots_env.sh"
+# Names the .sif from container/image.env, the same file
+# container/pull.sh reads. WEBOTS_SIF still overrides it.
+resolve_sif
 resolve_python
 container_binds || exit 1
 
@@ -118,6 +140,11 @@ echo "Motion  : drive=${REALM_DRIVE:-0}  (0 = teleport, as trained)"
 # Provenance: a dataset collected under one renderer is not comparable
 # with one collected under the other, and the log is the only record.
 echo "Render  : ${REALM_RENDER:-software}${VGL[0]:+   (${VGL[*]})}"
+# What the policy network runs on, which is a SEPARATE question from what
+# draws -- see gpu_args() in _webots_env.sh. "driver" says whether --nv was
+# passed at all, because torch seeing no card while REALM_DEVICE=cuda is the
+# exact failure this pair of lines exists to make visible.
+echo "Device  : ${REALM_DEVICE:-cpu}   driver ${GPU_ARGS[0]:-not bound}"
 echo "Webots  : extra flags [${WEBOTS_EXTRA[*]:-none}]"
 echo "Started : $(date -Is)"
 echo "Git     : $(git rev-parse --short HEAD 2>/dev/null || echo 'no git')"

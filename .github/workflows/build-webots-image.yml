@@ -14,6 +14,14 @@
 # Packages settings -- otherwise `singularity pull` on GAIVI needs
 # credentials, which is a needless complication for an image with nothing
 # secret in it.
+#
+# THE PACKAGE NAME IS NOT realm-webots. That one belongs to REALM-VPCE, the
+# place-field paper. This workflow was a byte-for-byte copy of that repo's
+# until 2026-11-30 -- same package, same default tag -- while this repo's
+# Dockerfile had already diverged by a whole VirtualGL layer. One run from
+# here at the default tag would have replaced the image that paper's datasets
+# were rendered with, and nothing would have reported it. Hence a separate
+# package, and the tag guard below.
 
 name: build-webots-image
 
@@ -21,9 +29,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Image tag'
+        description: 'Image tag — bump it, never reuse one (see the stale-image trap in container/README.md)'
         required: true
-        default: 'r2025a'
+        default: 'r2025a-rl1'
 
 jobs:
   build:
@@ -34,6 +42,35 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+
+      # A reused tag can be served out of singularity's cache on the cluster,
+      # so the tag is the only thing standing between a rebuild and a silent
+      # no-op. These two names are the ones that would do real damage:
+      # `r2025a` is the place-field paper's image, and `latest` is the one a
+      # future pull would reach for by accident.
+      - name: Refuse the tags that belong to someone else
+        run: |
+          case "${{ inputs.tag }}" in
+            r2025a|latest)
+              echo "::error::'${{ inputs.tag }}' is not this repo's to publish."
+              echo "r2025a is REALM-VPCE's image; latest is nobody's."
+              echo "Use an RL tag, e.g. r2025a-rl2."
+              exit 1 ;;
+          esac
+          echo "tag '${{ inputs.tag }}' accepted"
+
+      # container/image.env is what the cluster PULLS and what the job
+      # scripts RUN. Building a tag it does not name is legitimate -- that is
+      # how a change gets tested before it becomes the default -- but it
+      # should be a decision, not a surprise, so say so here.
+      - name: Compare the tag against the pinned one
+        run: |
+          pinned="$(sed -n 's/^: *"\${REALM_IMAGE_TAG:=\(.*\)}"/\1/p' container/image.env)"
+          echo "pinned in container/image.env : ${pinned:-<unreadable>}"
+          echo "building                      : ${{ inputs.tag }}"
+          if [ "$pinned" != "${{ inputs.tag }}" ]; then
+            echo "::warning::container/image.env pins '$pinned', not '${{ inputs.tag }}'. The jobs will keep using '$pinned' until you bump it (or pass WEBOTS_SIF)."
+          fi
 
       - uses: docker/login-action@v3
         with:
@@ -48,9 +85,18 @@ jobs:
         id: owner
         run: echo "value=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
 
+      - name: Build date
+        id: date
+        run: echo "value=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
       # provenance/sbom are disabled on purpose: they turn the result into
       # a multi-arch OCI index, and singularity 3.6.3 (2020) chokes on
       # those. This must stay a plain single-arch manifest.
+      #
+      # The build args are the image stamp. They end up in
+      # /etc/realm-image.json, which preflight() prints in every job log --
+      # so a job says which tag and which commit it is running, instead of
+      # leaving it to be inferred.
       - uses: docker/build-push-action@v5
         with:
           context: ./container
@@ -59,4 +105,19 @@ jobs:
           push: true
           provenance: false
           sbom: false
-          tags: ghcr.io/${{ steps.owner.outputs.value }}/realm-webots:${{ inputs.tag }}
+          build-args: |
+            IMAGE_TAG=${{ inputs.tag }}
+            GIT_SHA=${{ github.sha }}
+            BUILD_DATE=${{ steps.date.outputs.value }}
+          tags: ghcr.io/${{ steps.owner.outputs.value }}/realm-webots-rl:${{ inputs.tag }}
+
+      - name: How to deploy it
+        run: |
+          echo "Pushed ghcr.io/${{ steps.owner.outputs.value }}/realm-webots-rl:${{ inputs.tag }}"
+          echo
+          echo "On GAIVI:"
+          echo "  # set REALM_IMAGE_TAG=${{ inputs.tag }} in container/image.env, then"
+          echo "  bash container/pull.sh"
+          echo
+          echo "pull.sh prints the stamp out of the image it fetched. Check the"
+          echo "commit against ${{ github.sha }} before spending a job on it."

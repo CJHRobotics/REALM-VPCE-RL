@@ -37,7 +37,9 @@
 #SBATCH --mail-type=END,FAIL
 #SBATCH --mail-user=chamilton4@usf.edu
 #
-# NOTE the absent --exclude. Every other job here excludes GPU1, GPU2, GPU45
+# NOTE the absent card type. Every job here with Webots in it asks for
+# --gres=gpu:1080Ti:1; this one deliberately takes any GPU. Until 2026-11-30
+# the others expressed it as an --exclude of GPU1, GPU2, GPU45
 # -GPU49 and GPU53 because Webots renders through GLX and a compute-only card
 # has no display engine to provide it. This job never opens a GL context: the
 # GPU is used for one large matrix product. So the compute-only A100s, H100

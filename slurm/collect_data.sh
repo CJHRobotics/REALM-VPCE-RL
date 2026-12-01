@@ -24,25 +24,52 @@
 #SBATCH --nodes=1
 #SBATCH --cpus-per-task=32
 #SBATCH --mem=32G
-#SBATCH --gres=gpu:1
-#SBATCH --exclude=GPU1,GPU2,GPU45,GPU46,GPU47,GPU48,GPU49,GPU53
+#SBATCH --gres=gpu:1080Ti:1
+#SBATCH --exclude=GPU9,GPU22
+#
+# THE EXCLUSION IS BROKEN NODES, NOT CARD CAPABILITY -- a different thing
+# from the --exclude=GPU1,GPU2,GPU45,... list that --gres=gpu:1080Ti:1
+# replaced, and it is meant to be temporary.
+#
+# GPU9 and GPU22 cannot resolve this account. singularity calls getpwuid()
+# and stops with "unknown userid 2281533" before loading anything, so no
+# container runs there at all. Measured 2026-11-30: every section of
+# gl_probe.sh failed on both (jobs 650497, 650498), while GPU3, GPU4, GPU6
+# and GPU8 ran the same .sif from the same NFS path and reported the card as
+# their renderer. Two of six nodes means a third of submissions thrown away.
+#
+# REMOVE THIS once the admins fix SSSD there. To test whether they have:
+#
+#     srun --nodelist=GPU9 --gres=gpu:1080Ti:1 --time=00:02:00 \
+#          getent passwd "$(id -u)"
+#
+# Output means fixed; empty means still broken. check_account() in
+# slurm/_webots_env.sh reports the same thing from inside a job, so a stale
+# exclusion here costs queue breadth and never correctness.
 #SBATCH --output=slurm/logs/%x-%j.out
 #SBATCH --error=slurm/logs/%x-%j.err
 #SBATCH --mail-type=END,FAIL
 #SBATCH --mail-user=chamilton4@usf.edu
 #
-# Any GPU, EXCEPT the compute-only ones. Webots renders through GLX, and a
-# card with no display engine cannot provide it: on an A100, nvidia-smi lists
-# the device but glxinfo reports "Vendor: Mesa", libglvnd finds no usable
-# NVIDIA GLX, and rendering drops to llvmpipe at 15-158 ms per step against
-# 2.1 ms. Confirmed working: 1080 Ti, A40. Confirmed broken: A100.
+# ONE CARD: the GTX 1080 Ti nodes, asked for positively with
+# --gres=gpu:1080Ti:1 (GPU3, GPU4, GPU6, GPU8, GPU9, GPU22 today). See
+# REALM_CARD_MATCH in slurm/_webots_env.sh for the reasoning; preflight()
+# prints the card the job actually got.
 #
-# Excluded nodes are those whose cards are all compute-only -- A100 (GPU1,
-# GPU2, GPU45, GPU46, GPU47, GPU49), H100 (GPU48) and L40S (GPU49, GPU53).
-# Excluding by node rather than pinning a GRES type keeps every usable card
-# in play, which matters because pinning one type queues behind those nodes
-# for no benefit -- the render asks almost nothing of the card, only that it
-# have a display engine.
+# This replaced `--gres=gpu:1` plus an --exclude list of the compute-only
+# cards. That list had to be edited every time the cluster gained a card and
+# silently admitted the job until it was, and its stated reason -- Webots
+# renders through GLX and a card with no display engine cannot provide it --
+# stopped being the operative one when the renderer went to software: since
+# then EVERY card rendered through llvmpipe, so the list was excluding the
+# A100s for a property nothing used while leaving the slow nodes in.
+#
+# The display-engine measurement is still true and still worth keeping: on an
+# A100 nvidia-smi lists the device, glxinfo reports "Vendor: Mesa", libglvnd
+# finds no usable NVIDIA GLX, and rendering drops to llvmpipe at 15-158 ms
+# per step against 2.1 ms. Confirmed working: 1080 Ti, A40. Confirmed broken:
+# A100. It is why hardware GLX cannot be the generalised path -- see
+# container/README.md -- and no longer why these nodes are chosen.
 #
 # Verify the list against the cluster before trusting it:
 #   sinfo -o "%N %G" | sort -u
@@ -66,7 +93,7 @@
 # behind the named nodes for no gain here, since a 224x224 render asks
 # almost nothing of the card.
 #
-# The node exclusions are the guard; there is no renderer check, after one
+# The --gres type is the guard; there is no renderer check, after one
 # 12-minute arena silently become a ten-hour one.
 #
 # Memory: ~241k rows x 7,364 float32 features is ~7.1 GB held live, plus the
@@ -130,11 +157,13 @@ REPO_DIR="${SLURM_SUBMIT_DIR:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && 
 cd "$REPO_DIR"
 mkdir -p slurm/logs data/vpce/collect_data
 
-SIF="${WEBOTS_SIF:-$REPO_DIR/webots_r2025a.sif}"
 SINGULARITY=/apps/singularity/bin/singularity
 
 # shellcheck disable=SC1091
 source "$REPO_DIR/slurm/_webots_env.sh"
+# Names the .sif from container/image.env, the same file
+# container/pull.sh reads. WEBOTS_SIF still overrides it.
+resolve_sif
 resolve_python
 container_binds || exit 1
 # 1280x1024, the size hardware GL has actually been verified at. The 320x240
@@ -176,6 +205,11 @@ echo "Image   : $SIF"
 # collected under one renderer is not comparable with one collected
 # under the other, and the job log is the only place that says which.
 echo "Render  : ${REALM_RENDER:-software}${VGL[0]:+   (${VGL[*]})}"
+# What the policy network runs on, which is a SEPARATE question from what
+# draws -- see gpu_args() in _webots_env.sh. "driver" says whether --nv was
+# passed at all, because torch seeing no card while REALM_DEVICE=cuda is the
+# exact failure this pair of lines exists to make visible.
+echo "Device  : ${REALM_DEVICE:-cpu}   driver ${GPU_ARGS[0]:-not bound}"
 echo "Python  : $PYTHON_BIN"
 echo "Binds   : ${BINDS[*]+${BINDS[*]}}${BINDS[0]:-(none needed - auto-mounted)}"
 T_START=$(date +%s)

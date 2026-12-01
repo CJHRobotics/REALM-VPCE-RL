@@ -11,15 +11,23 @@ that would have caught it, and the three properties it rests on:
   * a timeout costs the full episode cap, so failure is inside the metric
     and needs no separate success threshold.
 
+Then the progress log, which replaced SB3's table. Its tests hold the one
+property that matters: the line carries the two numbers that decide when the
+run ends -- episodes used against the budget, and the worst start's mean ESR
+against the bar -- because neither was in the table it replaced.
+
     python3 tests/test_stopping_rule.py
 """
 
+import contextlib
+import io
 import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from realm_tools.rl_lib.callbacks import ExtraStepStopper, extra_step_ratio
+from realm_tools.rl_lib.callbacks import (ExtraStepStopper, extra_step_ratio,
+                                          human_count, human_time)
 
 OPTIMAL = {0: 16, 1: 10, 2: 18, 3: 10}      # circ_lm10_r10_o20, measured
 CAP = 200
@@ -30,9 +38,10 @@ class Harness(ExtraStepStopper):
 
     num_timesteps = 0
 
-    def feed(self, start, length):
-        self.locals = {'infos': [{'episode': {'l': length},
-                                  'start_index': start}]}
+    def feed(self, start, length, success=True):
+        self.locals = {'infos': [{'episode': {'l': length, 'r': -0.03 * length},
+                                  'start_index': start,
+                                  'is_success': success}]}
         return self._on_step()
 
     def run(self, lengths, episodes=600):
@@ -122,6 +131,110 @@ def test_the_episode_cap_is_the_budget():
         'episode_budget_exhausted'
     assert st.episodes == 120, st.episodes
     return 'the run ends on episodes, not steps'
+
+
+# ----------------------------------------------------------- the progress log
+
+def lines_from(st, lengths, episodes):
+    """Run it with reporting on and hand back what it printed."""
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        st.run(lengths, episodes=episodes)
+    return [ln for ln in buf.getvalue().splitlines() if ln.startswith('ep ')]
+
+
+def test_the_progress_line_carries_what_ends_the_run():
+    """SB3's table had neither of these. That is why it was replaced: it
+    showed total_timesteps against a backstop that never binds, and no
+    extra-step ratio at all."""
+    st = make(max_episodes=200)
+    st.verbose = 1
+    st.report_every = 10
+    got = lines_from(st, {0: 20, 1: 148, 2: 20, 3: 12}, 120)
+    assert got, 'nothing was reported'
+    assert 'ep  120/200' in got[-1], got[-1]
+    assert 'worst' in got[-1] and 'ESR' in got[-1], got[-1]
+    # The bar is constant for the whole run, so it is in the key and not on
+    # every line -- the same objection that retired SB3's clip_range row.
+    assert '1.00' not in got[-1], f'the bar is repeated per line: {got[-1]}'
+    assert max(len(ln) for ln in got) <= 120, (
+        f'{max(len(ln) for ln in got)} chars wraps in a terminal')
+    assert len(got) == 12, f'{len(got)} lines for 120 episodes at every 10'
+    return f'{len(got)} lines, the last: {got[-1][:48].strip()}...'
+
+
+def test_the_worst_start_is_flagged_while_it_is_provisional():
+    """A * means not every scorable start has min_per_start episodes in the
+    window yet, so the figure beside it cannot stop the run.
+
+    Starts have to arrive UNEVENLY for this to arise, which is the real
+    case -- the training environment draws them at random. Fed round robin
+    every start becomes judgeable on the same episode and the mark never
+    shows, which is correct and is also why this test does not use run().
+    """
+    st = make(max_episodes=500)
+    st.verbose = 1
+    st.report_every = 10
+    lengths = {0: 20, 1: 14, 2: 20, 3: 12}
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        for i in range(160):
+            # start 1 comes up once every eight episodes, so starts 0, 2
+            # and 3 are judgeable around episode 40 and start 1 near 80.
+            s = 1 if i % 8 == 0 else (1 + (i % 3)) % 4 or 0
+            s = 1 if i % 8 == 0 else [0, 2, 3][i % 3]
+            if not st.feed(s, lengths[s]):
+                break
+    got = [ln for ln in buf.getvalue().splitlines() if ln.startswith('ep ')]
+    starred = [ln for ln in got if '*' in ln]
+    assert starred, 'never flagged, though start 1 is judgeable last'
+    assert '*' not in got[-1], f'still flagged once settled: {got[-1]}'
+    assert 'n/a' in got[0], f'judged a start before it had any: {got[0]}'
+    return f'n/a, then {len(starred)} provisional lines, then settled'
+
+
+def test_reporting_is_silent_at_verbose_zero():
+    """The whole test suite relies on this, and so does an eval-only run."""
+    st = make(max_episodes=200)
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        st.run({0: 20, 1: 14, 2: 20, 3: 12}, episodes=150)
+    assert buf.getvalue() == '', buf.getvalue()[:120]
+    return 'verbose=0 prints nothing at all'
+
+
+def test_report_every_zero_silences_the_ticks():
+    st = make(max_episodes=200)
+    st.verbose = 1
+    st.report_every = 0
+    assert lines_from(st, {0: 20, 1: 14, 2: 20, 3: 12}, 150) == []
+    return 'report_every=0 is a real off switch'
+
+
+def test_the_eta_is_episodes_remaining_not_steps():
+    """It must not be read off total_timesteps: the step ceiling is a
+    backstop that normally never binds, so an eta against it is a number
+    about nothing."""
+    st = make(max_episodes=1000)
+    st.episodes = 400
+    st.ends.extend([100.0, 110.0, 120.0])        # 5 s per episode
+    assert abs(st.seconds_per_episode() - 10.0) < 1e-9, st.seconds_per_episode()
+    assert abs(st.eta_seconds() - 6000.0) < 1e-6, st.eta_seconds()
+    st.episodes = 1000
+    assert st.eta_seconds() == 0.0, 'negative time left'
+    return '600 episodes at 10 s each reads as 1h40m, and never negative'
+
+
+def test_durations_and_counts_stay_the_same_width():
+    """The line is only scannable if successive lines align."""
+    assert human_time(None) == '--' and human_time(float('nan')) == '--'
+    assert human_time(48) == '48s'
+    assert human_time(842) == '14m02s'
+    assert human_time(9960) == '2h46m'
+    assert human_count(1160) == '1160'
+    assert human_count(27_500) == '27.5k'
+    assert human_count(1_250_000) == '1.25M'
+    return 'durations and step counts read at a glance'
 
 
 def main():
