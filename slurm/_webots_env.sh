@@ -110,7 +110,7 @@ resolve_sif() {
         [[ -f "$legacy" ]] || continue
         echo "NOTE: $(basename "$SIF") is not here; using $(basename "$legacy")."
         echo "      Pull the pinned image when you need the tag it names:"
-        echo "        sbatch container/pull.sh"
+        echo "        bash container/pull.sh"
         SIF="$legacy"
         return 0
     done
@@ -174,7 +174,7 @@ image_stamp() {
     stamp="$("$SINGULARITY" exec "$SIF" cat /etc/realm-image.json 2>/dev/null || true)"
     if [[ -z "$stamp" ]]; then
         echo "  image stamp: NONE -- this image predates the stamp."
-        echo "               Rebuild and re-pull (sbatch container/pull.sh) if"
+        echo "               Rebuild and re-pull (bash container/pull.sh) if"
         echo "               you need to know which image this is."
         return 0
     fi
@@ -227,7 +227,7 @@ preflight() {
             echo "         The r2025a tag predates the VirtualGL layer" >&2
             echo "         entirely. Build this repo's own image and pull it:" >&2
             echo "           gh workflow run build-webots-image.yml -f tag=r2025a-rl1" >&2
-            echo "           sbatch container/pull.sh" >&2
+            echo "           bash container/pull.sh" >&2
             echo "         VGL_BIN=/path/to/vglrun if it is elsewhere." >&2
             return 1
         fi

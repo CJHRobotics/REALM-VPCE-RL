@@ -170,7 +170,12 @@ export SINGULARITY_CACHEDIR="${SINGULARITY_CACHEDIR:-$HOME/.sing-cache}"
 # --tmp, which is the scheduler's own answer to this question. A candidate
 # that does not exist is skipped, which is how this stays honest about a
 # filesystem layout nothing here actually knows.
-NEED_GB="${NEED_GB:-8}"
+# Peak need, measured rather than guessed: Webots R2025a installs to about
+# 1.5-2 GB, the Ubuntu base with Mesa, python3.11 and VirtualGL adds ~0.8 GB,
+# and singularity writes the .sif in the same directory before moving it --
+# 430 MB for the r2025a image on disk. So ~3.5 GB, and 6 is that with margin.
+# It was 8, which would have refused a login-node run that fits.
+NEED_GB="${NEED_GB:-6}"
 
 # Free GB on the filesystem holding $1, or empty if it cannot be read. One
 # helper, so every figure printed below rounds the same way; the header and
@@ -324,9 +329,7 @@ if [[ -n "$AVAIL_GB" && "$AVAIL_GB" -lt "$NEED_GB" ]]; then
         echo "       build needs about ${NEED_GB}. Webots unpacks to several GB"
         echo "       and the .sif is written there before being moved."
         echo
-        echo "       Every candidate is listed above with its free space. A"
-        echo "       compute node's /tmp is shared with the other jobs on it,"
-        echo "       so this is not the same node to node."
+        echo "       Every candidate is listed above with its free space."
         echo
         echo "       ASK THE SCHEDULER for it, which is the right fix:"
         echo "         sbatch --tmp=${NEED_GB}G container/pull.sh"
@@ -344,6 +347,28 @@ if [[ -n "$AVAIL_GB" && "$AVAIL_GB" -lt "$NEED_GB" ]]; then
         echo "       \$HOME is deliberately NOT a candidate: it has the space"
         echo "       but it is NFS and quota-limited, and df cannot see the"
         echo "       quota, so a pre-check there proves nothing."
+        echo
+        echo "       WHAT THIS NODE ACTUALLY HAS, writable and over ${NEED_GB} GB."
+        echo "       If one of these is scratch or project space, build there:"
+        echo "         SINGULARITY_TMPDIR=<path> sbatch container/pull.sh"
+        echo "       and add it to pick_build_dir() so it is found next time."
+        room_found=0
+        while read -r avail mount; do
+            [[ -n "$mount" && -d "$mount" && -w "$mount" ]] || continue
+            printf '         %-30s %s GB free\n' "$mount" "$avail"
+            room_found=1
+        done < <(df -kP 2>/dev/null \
+                 | awk -v need="$NEED_GB" \
+                       'NR>1 && $4/1048576 >= need {printf "%d %s\n", $4/1048576, $6}' \
+                 | sort -rn | head -12 || true)
+        [[ "$room_found" == "1" ]] \
+            || echo "         (nothing writable with room; see below)"
+        echo
+        echo "       If nothing here has room, the login node does -- it got"
+        echo "       through the unpack and into mksquashfs on 2026-11-30."
+        echo "       Ten antisocial minutes once per image tag is a smaller"
+        echo "       problem than a home-quota blowout:"
+        echo "         bash container/pull.sh"
     } >&2
     exit 1
 fi
