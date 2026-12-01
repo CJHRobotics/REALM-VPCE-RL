@@ -47,13 +47,29 @@
 #SBATCH --nodes=1
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=16G
+#SBATCH --gres=gpu:1080Ti:1
 #SBATCH --output=slurm/logs/%x-%j.out
 #SBATCH --error=slurm/logs/%x-%j.err
 #
-# NO --gres. This job unpacks and compresses an archive; it never opens a GL
-# context or a CUDA context, so asking for a card would queue it behind the
-# jobs that need one and hold the card while mksquashfs ran. It is the one
-# piece of this pipeline that touches the image and wants no GPU at all.
+# --gres IS HERE TO CONSTRAIN THE NODE, not because this job needs a GPU. It
+# does not: it unpacks and compresses an archive and never opens a GL or CUDA
+# context. I left it out for exactly that reason, and that was wrong.
+#
+# Without it the job is eligible for every node in the partition, including
+# storage and infrastructure nodes where this account does not exist. Job
+# 650246 landed on one and singularity stopped with
+#
+#     FATAL: Couldn't determine user account information: user: unknown
+#            userid 2281533
+#
+# -- getpwuid() failing because the node had no such user. Being scheduled
+# onto a node you have no access to is not a slow job, it is a job that
+# cannot run, and it is not the scheduler's place to be asked.
+#
+# gpu:1080Ti:1 is the constraint every other job here already uses, so it
+# selects from GPU3, GPU4, GPU6, GPU8, GPU9 and GPU22 -- the six this
+# account demonstrably runs singularity on. It holds one card for the few
+# minutes mksquashfs takes. That is the price of landing somewhere real.
 #
 # --mem IS RAM, AND RAM IS NOT THE CONSTRAINT. mksquashfs wants a gigabyte or
 # two of it and has sixteen. What ran out on GPU22 in job 650245 was FREE
@@ -83,6 +99,18 @@
 # Either way the script does not depend on it: pick_build_dir() below tries
 # a list of directories and takes the first with room, ending at
 # $HOME/.sing-build, which is NFS and slower but always there.
+#
+# THE COST OF NO --gres, found the hard way: without it this job is eligible
+# for nodes no job in this repo had ever touched, and at least one of them
+# cannot resolve the account (see the getent check below). The GPU nodes are
+# proven -- every render check, training run and probe has run singularity on
+# them. So if a submission comes back "unknown userid", add the card back for
+# this one job:
+#
+#     sbatch --gres=gpu:1080Ti:1 container/pull.sh
+#
+# which holds a 1080 Ti for the few minutes mksquashfs takes. That is a real
+# cost and the reason it is not the default; it is also the one-line way out.
 
 set -euo pipefail
 
@@ -128,11 +156,20 @@ export SINGULARITY_CACHEDIR="${SINGULARITY_CACHEDIR:-$HOME/.sing-cache}"
 # on the node, so its free space is not a property of the cluster -- it is
 # whatever the neighbours left.
 #
-# So: try a list and take the first with room. A candidate that does not
-# exist is skipped, which is how this stays honest about a filesystem layout
-# nothing here actually knows. $HOME is last because it is NFS and
-# quota-limited -- the quota that filled when a venv was built inside the
-# image -- but it is the one place that is always there.
+# So: try a list and take the first with room, NODE-LOCAL ONLY.
+#
+# $HOME was on that list and is not any more. It has the space -- 10 TB
+# reported -- but it is NFS and it is quota-limited, by the same quota that
+# filled when a venv was built inside the image, and `df` reports the
+# filesystem rather than the quota so the pre-check cannot even see the
+# limit that matters. Pushing five gigabytes through it twice to save a
+# scheduling flag is the wrong trade, and the risk lands on the home
+# directory every other piece of this work lives in.
+#
+# If neither local candidate has room the script now REFUSES and names
+# --tmp, which is the scheduler's own answer to this question. A candidate
+# that does not exist is skipped, which is how this stays honest about a
+# filesystem layout nothing here actually knows.
 NEED_GB="${NEED_GB:-8}"
 
 # Free GB on the filesystem holding $1, or empty if it cannot be read. One
@@ -181,8 +218,7 @@ if [[ -z "${SINGULARITY_TMPDIR:-}" ]]; then
         "/scratch/$USER" \
         "/localscratch/$USER" \
         "/local/$USER" \
-        /tmp \
-        "$HOME/.sing-build")"
+        /tmp)"
     if [[ -z "$SINGULARITY_TMPDIR" ]]; then
         echo "ERROR: no writable build directory found at all." >&2
         echo "       SINGULARITY_TMPDIR=/path/with/room sbatch container/pull.sh" >&2
@@ -196,6 +232,46 @@ if [[ ! -x "$SINGULARITY" ]]; then
     echo "ERROR: no singularity at $SINGULARITY." >&2
     echo "       This script is for GAIVI. On another host, set SINGULARITY." >&2
     exit 1
+fi
+
+# CAN THIS NODE RESOLVE YOUR ACCOUNT? singularity calls getpwuid() to build
+# the container's passwd entry, and if that fails it stops with
+#
+#     WARNING: Could not lookup the current user's information: user: unknown userid 2281533
+#     FATAL:   Couldn't determine user account information: user: unknown userid 2281533
+#
+# which names nothing you can act on. It is not the image, not the disk and
+# not this script: the node could not turn your UID into a user. Accounts
+# here come from AD through SSSD -- the login shell shows the realm, as
+# chamilton4@forest.usf.edu -- so a node whose SSSD is down, or that is not
+# joined, cannot answer, and singularity cannot run there AT ALL.
+#
+# getent asks the same name service getpwuid() does, so this predicts it
+# exactly, costs nothing, and runs before the download rather than after.
+# A refusal is right here: there is no configuration under which the pull
+# could then succeed.
+if command -v getent >/dev/null 2>&1; then
+    if ! getent passwd "$(id -u)" >/dev/null 2>&1; then
+        {
+            echo "ERROR: $(hostname -s 2>/dev/null || echo 'this node') cannot"
+            echo "       resolve uid $(id -u) to an account, so singularity"
+            echo "       will stop with 'unknown userid' before doing anything."
+            echo
+            echo "       This is the NODE, not the image and not this script."
+            echo "       Accounts come from AD via SSSD; this one is not"
+            echo "       answering. Nothing here can work around it."
+            echo
+            echo "       This should not happen now that the job asks for"
+            echo "       gpu:1080Ti:1, which confines it to GPU3, GPU4, GPU6,"
+            echo "       GPU8, GPU9 and GPU22. If it does, name one:"
+            echo "         sbatch --nodelist=GPU4 container/pull.sh"
+            echo
+            echo "       If it fails on all of them, the login node works and"
+            echo "       is the fallback -- bash container/pull.sh -- and the"
+            echo "       node wants reporting to the admins."
+        } >&2
+        exit 1
+    fi
 fi
 
 echo "===================================================================="
@@ -252,13 +328,22 @@ if [[ -n "$AVAIL_GB" && "$AVAIL_GB" -lt "$NEED_GB" ]]; then
         echo "       compute node's /tmp is shared with the other jobs on it,"
         echo "       so this is not the same node to node."
         echo
-        echo "       Point it somewhere with room:"
-        echo "         SINGULARITY_TMPDIR=\$HOME/.sing-build sbatch container/pull.sh"
-        echo "       or lower the estimate if you believe it:"
+        echo "       ASK THE SCHEDULER for it, which is the right fix:"
+        echo "         sbatch --tmp=${NEED_GB}G container/pull.sh"
+        echo "       --tmp is a minimum of free space in the node's TmpFS,"
+        echo "       used as a scheduling constraint, so the job only lands"
+        echo "       where it fits. It needs the cluster to track TmpDisk:"
+        echo "         sinfo -N -h -o '%n %d' | sort -k2 -rn | head"
+        echo "       A top row of 0 means it is not tracked, and then a"
+        echo "       --tmp job PENDS instead of running -- check with"
+        echo "         squeue -j <id> -o '%t %r'"
+        echo
+        echo "       Or lower the estimate, if you think it is too high:"
         echo "         NEED_GB=4 sbatch container/pull.sh"
         echo
-        echo "       On \$HOME, df reports the FILESYSTEM and not your quota,"
-        echo "       so it can look roomy and still refuse partway through."
+        echo "       \$HOME is deliberately NOT a candidate: it has the space"
+        echo "       but it is NFS and quota-limited, and df cannot see the"
+        echo "       quota, so a pre-check there proves nothing."
     } >&2
     exit 1
 fi
