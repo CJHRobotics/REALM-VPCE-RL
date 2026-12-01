@@ -332,11 +332,34 @@ done
 echo
 echo "--- 4. GPU rendering through EGL (REALM_RENDER=vgl) ----------------"
 VGLBIN="$(vglrun_path)"
-if ! "$SINGULARITY" exec "$SIF" test -x "$VGLBIN" 2>/dev/null; then
-    # SKIPPED, not NONE. The survey of 2026-11-30 returned "no renderer"
-    # from six 1080 Ti nodes and it read like a hardware answer; it was this
-    # image having no VirtualGL in it. The table must not be able to say
-    # that again.
+
+# THREE OUTCOMES, NOT TWO. The first version of this ran
+#
+#     singularity exec "$SIF" test -x "$VGLBIN" 2>/dev/null
+#
+# and read any non-zero status as "the image has no vglrun". But that status
+# is also what a FAILED EXEC gives -- a transient mount failure, a loop
+# device shortage, an NFS read of a .sif still being written -- and 2>/dev/null
+# threw away the only evidence of which. On 2026-11-30 the survey came back
+# with four nodes naming the card and GPU9 and GPU22 saying "no vglrun in
+# webots_r2025a-rl1.sif", about a file on shared NFS that the other four had
+# just read successfully. Those two cannot both be true of one file, so the
+# check was reporting an inconclusive result as a definite negative -- the
+# same mistake, in the same table, that this section exists to prevent.
+#
+# So let the container answer in words and keep what it says. PRESENT and
+# ABSENT are conclusive; anything else is the exec failing, and gets printed
+# rather than interpreted.
+VGLCHK="$("$SINGULARITY" exec "$SIF" \
+          sh -c "test -x '$VGLBIN' && echo PRESENT || echo ABSENT" 2>&1 || true)"
+
+case "$VGLCHK" in
+    *PRESENT*) VGLSTATE=present ;;
+    *ABSENT*)  VGLSTATE=absent ;;
+    *)         VGLSTATE=unknown ;;
+esac
+
+if [[ "$VGLSTATE" == "absent" ]]; then
     echo "  SKIPPED: no vglrun at $VGLBIN in $(basename "$SIF")."
     echo "           That image predates the VirtualGL layer, so this says"
     echo "           NOTHING about the card. Build this repo's image and pull:"
@@ -344,6 +367,15 @@ if ! "$SINGULARITY" exec "$SIF" test -x "$VGLBIN" 2>/dev/null; then
     echo "             bash container/pull.sh"
     echo
     echo "VGL-RESULT  $NODE | $DRIVER | $CARD | SKIPPED -- no vglrun in $(basename "$SIF")"
+elif [[ "$VGLSTATE" == "unknown" ]]; then
+    echo "  INCONCLUSIVE: could not run anything in $(basename "$SIF") here."
+    echo "           This is not a statement about vglrun or about the card."
+    echo "           What singularity said:"
+    printf '%s\n' "$VGLCHK" | head -6 | sed 's/^/             /'
+    echo "           Re-run this one node:"
+    echo "             sbatch --nodelist=$NODE slurm/gl_probe.sh"
+    echo
+    echo "VGL-RESULT  $NODE | $DRIVER | $CARD | INCONCLUSIVE -- exec failed, see the log"
 else
 (
     set +e

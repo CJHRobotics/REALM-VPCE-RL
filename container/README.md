@@ -609,6 +609,63 @@ GL, the CUDA memory with it.
 
 ---
 
+## It renders on the GPU. 2026-11-30
+
+```
+GPU3  | 530.30.02 | NVIDIA GeForce GTX 1080 Ti | NVIDIA GeForce GTX 1080 Ti/PCIe/SSE2
+GPU4  | 530.30.02 | NVIDIA GeForce GTX 1080 Ti | NVIDIA GeForce GTX 1080 Ti/PCIe/SSE2
+GPU6  | 530.30.02 | NVIDIA GeForce GTX 1080 Ti | NVIDIA GeForce GTX 1080 Ti/PCIe/SSE2
+GPU8  | 530.30.02 | NVIDIA GeForce GTX 1080 Ti | NVIDIA GeForce GTX 1080 Ti/PCIe/SSE2
+GPU9  | 530.30.02 | NVIDIA GeForce GTX 1080 Ti | SKIPPED -- no vglrun (see below)
+GPU22 | 530.30.02 | NVIDIA GeForce GTX 1080 Ti | SKIPPED -- no vglrun (see below)
+```
+
+Four of six nodes report **the card** as the OpenGL renderer under
+`vglrun -d egl0`, on Xvfb, with no root and no Xorg. That is the first time
+anything in this project has rendered on a GPU, and it is the check the
+Webots documentation itself gives: renderer names the card, or you are on
+the CPU.
+
+Everything above this section is the record of how long that took, and the
+four retractions it cost. What finally made it work was two bugs, neither
+about hardware:
+
+- `__GLX_VENDOR_LIBRARY_NAME=nvidia` was being set for `vgl`, inherited from
+  the `gpu` branch. It tells GLVND to load `libGLX_nvidia.so.0` for the
+  application's own GLX connection — the one that goes to Xvfb, which has no
+  NVIDIA GLX extension. The only path that *can* work on every card was
+  configured to fail exactly the way the one that cannot does.
+- `vglrun` was never on `PATH`. VirtualGL's `.deb` unpacks under
+  `/opt/VirtualGL` and extends no `PATH`, and the Dockerfile only ever added
+  `$WEBOTS_HOME`, so `command -v vglrun` failed even in an image that had it.
+
+**GPU9 and GPU22 are not a hardware result.** They report no `vglrun` in
+`webots_r2025a-rl1.sif` — a single file on shared NFS that the other four had
+just read successfully. Those cannot both be true, so the check was wrong:
+it read any non-zero exit from `singularity exec ... test -x` as "the binary
+is absent", which is also what a failed exec gives, and `2>/dev/null` threw
+away the distinction. The likeliest cause is the survey racing the pull that
+had just written that file. The check is three-way now — PRESENT, ABSENT,
+INCONCLUSIVE — and an exec failure prints what singularity said instead of
+being interpreted. Re-run those two.
+
+### What this does NOT establish
+
+`glxinfo` under `vglrun` is not Webots under `vglrun`. The renderer string
+says the EGL path works for a trivial GL client; it says nothing yet about
+whether Webots' own rendering gets faster, and the number that matters is
+milliseconds per environment step against the 103 ms on record. That is a
+render check away:
+
+```bash
+REALM_RENDER=vgl EMAIL_TO=you@usf.edu sbatch slurm/render_check.sh circ_lm8_r3
+```
+
+And switching renderers invalidates comparisons — see the rule above. A
+dataset collected under llvmpipe and one collected under EGL are not the
+same dataset, so this is a decision about future runs, not a free upgrade to
+the ones on disk.
+
 ## One card: the GTX 1080 Ti nodes, 2026-11-30
 
 Every job with Webots in it now asks for `--gres=gpu:1080Ti:1` — GPU3, GPU4,
