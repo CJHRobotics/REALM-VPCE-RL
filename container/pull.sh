@@ -66,10 +66,17 @@
 # forever with Reason=Resources instead of failing in a way anyone would
 # read as "this flag does nothing here". Check before relying on it:
 #
-#     sinfo -N -o '%n %d' | sort -u -k2 -n | tail
+#     sinfo -N -h -o '%n %d' | sort -k2 -rn | head
 #
-# %d is TmpDisk in MB. All zeros means the cluster is not tracking it and
-# --tmp cannot help. Nonzero means it can, and then:
+# %d is TmpDisk in MB, and the largest values come first. (An earlier
+# version of this line read `sort -u -k2 -n | tail`, which prints NOTHING
+# BUT THE HEADER: -h was missing, "TMP_DISK" sorts as numeric 0 under -k2
+# -n, every node reporting 0 shares that key, and -u then keeps one line for
+# the whole lot -- the header. A command that looks like it answered and did
+# not is worse than one that errors.)
+#
+# A top row of 0 means the cluster is not tracking TmpDisk and --tmp cannot
+# help. Nonzero means it can, and then:
 #
 #     sbatch --tmp=16G container/pull.sh
 #
