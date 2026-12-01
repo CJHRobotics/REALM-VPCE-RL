@@ -117,7 +117,7 @@ jobs:
           echo
           echo "On GAIVI:"
           echo "  # set REALM_IMAGE_TAG=${{ inputs.tag }} in container/image.env, then"
-          echo "  bash container/pull.sh"
+          echo "  sbatch container/pull.sh"
           echo
           echo "pull.sh prints the stamp out of the image it fetched. Check the"
           echo "commit against ${{ github.sha }} before spending a job on it."

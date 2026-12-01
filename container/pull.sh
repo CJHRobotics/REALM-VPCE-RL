@@ -18,19 +18,60 @@
 #      built, you are holding the wrong image and you know it now rather than
 #      three jobs later.
 #
+# RUN IT AS A JOB. Converting the OCI layers to a .sif means mksquashfs over
+# several GB of unpacked rootfs, single-threaded, for minutes. On the login
+# node that is antisocial and slow -- the node is shared with everyone's
+# editing and submitting. There is no GPU in this and no --gres, so it
+# queues on CPU only and should start almost at once.
+#
 # Usage:
-#   bash container/pull.sh                      # the pinned tag
-#   REALM_IMAGE_TAG=r2025a-rl2 bash container/pull.sh
-#   FORCE=1 bash container/pull.sh              # replace an existing .sif
+#   sbatch container/pull.sh                    # the pinned tag, on a node
+#   FORCE=1 sbatch container/pull.sh            # replace an existing .sif
+#   REALM_IMAGE_TAG=r2025a-rl2 sbatch container/pull.sh
+#
+#   bash container/pull.sh                      # still works, on this host
+#
+# sbatch exports the submitting environment by default, so FORCE and
+# REALM_IMAGE_TAG pass through as written above. SUBMIT FROM THE REPO ROOT:
+# the .sif is written beside container/, and the check below refuses to
+# guess if it was submitted from somewhere else.
 #
 # FORCE=1 is required to overwrite a .sif that is already here. The images are
 # ~430 MB and the whole point of tagging them is that two can sit side by side
 # and be compared; silently replacing one would take away the baseline a
 # render comparison is measured against.
 #
+#SBATCH --job-name=sifpull
+#SBATCH --partition=general
+#SBATCH --time=01:00:00
+#SBATCH --nodes=1
+#SBATCH --cpus-per-task=8
+#SBATCH --mem=16G
+#SBATCH --output=slurm/logs/%x-%j.out
+#SBATCH --error=slurm/logs/%x-%j.err
+#
+# NO --gres. This job unpacks and compresses an archive; it never opens a GL
+# context or a CUDA context, so asking for a card would queue it behind the
+# jobs that need one and hold the card while mksquashfs ran. It is the one
+# piece of this pipeline that touches the image and wants no GPU at all.
+
 set -euo pipefail
 
-REPO_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+# SLURM_SUBMIT_DIR under sbatch (the script is copied into /var/spool/slurmd
+# and BASH_SOURCE points there), the script's own location otherwise.
+REPO_DIR="${SLURM_SUBMIT_DIR:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)}"
+
+# And CHECK it, which the job scripts do not need to: they only read things
+# and fail visibly, while this one WRITES a 1 GB file and names it after the
+# repo. Submitted from the wrong directory it would quietly deposit the image
+# somewhere nothing looks for it, and resolve_sif would go on falling back to
+# the old .sif with a NOTE that now reads as routine.
+if [[ ! -f "$REPO_DIR/container/image.env" ]]; then
+    echo "ERROR: $REPO_DIR has no container/image.env, so it is not the" >&2
+    echo "       repo root. Submit from there:" >&2
+    echo "         cd ~/REALM-VPCE-RL && sbatch container/pull.sh" >&2
+    exit 1
+fi
 cd "$REPO_DIR"
 
 # shellcheck disable=SC1091
@@ -43,7 +84,20 @@ REF="docker://${REALM_IMAGE_REPO}:${REALM_IMAGE_TAG}"
 # Singularity's default cache is under $HOME and the home quota on GAIVI is
 # what filled when a venv was built inside the image. Keep it somewhere
 # nameable so it can be cleared rather than guessed at.
+#
+# This one holds the COMPRESSED blobs, written once, so NFS costs little.
 export SINGULARITY_CACHEDIR="${SINGULARITY_CACHEDIR:-$HOME/.sing-cache}"
+
+# The build directory is the expensive one: the layers are unpacked into it
+# in full and then compressed out of it, several GB each way. It must be
+# LOCAL DISK. $HOME is NFS here, so leaving singularity to its default would
+# push every byte over the network twice and can hit the home quota.
+#
+# SLURM_TMPDIR when the scheduler provides one, /tmp otherwise -- which is
+# local on these nodes, and is where the login-node run was already going
+# (the "nodev mount option set on /tmp" warning names it).
+export SINGULARITY_TMPDIR="${SINGULARITY_TMPDIR:-${SLURM_TMPDIR:-/tmp}}"
+mkdir -p "$SINGULARITY_TMPDIR"
 
 if [[ ! -x "$SINGULARITY" ]]; then
     echo "ERROR: no singularity at $SINGULARITY." >&2
@@ -55,6 +109,15 @@ echo "===================================================================="
 echo "image : $REF"
 echo "to    : $SIF"
 echo "cache : $SINGULARITY_CACHEDIR"
+echo "build : $SINGULARITY_TMPDIR  ($(df -k "$SINGULARITY_TMPDIR" 2>/dev/null | awk 'NR==2{printf "%.0f GB free", $4/1048576}' || echo 'size unknown'))"
+# An if, not a ${:+}${:-} pair: with the variable SET, `:+` gives the
+# message and `:-` then gives the VALUE, so the job id printed twice.
+if [[ -n "${SLURM_JOB_ID:-}" ]]; then
+    echo "where : node $(hostname -s 2>/dev/null || echo '?'), job $SLURM_JOB_ID"
+else
+    echo "where : $(hostname -s 2>/dev/null || echo '?') -- NOT a SLURM job."
+    echo "        sbatch container/pull.sh keeps the mksquashfs off the login node."
+fi
 echo "===================================================================="
 
 if [[ -f "$SIF" ]]; then
@@ -94,6 +157,19 @@ echo "Pulling. The layer copy reports progress; the 'Creating SIF file...'"
 echo "step afterwards prints NOTHING for several minutes while mksquashfs"
 echo "compresses a few GB. That is not a hang -- let it finish."
 echo
+# An image unpacks to several GB before it is compressed, and running out
+# part way through wastes the whole download. Checked rather than assumed,
+# and a warning rather than a refusal: the real requirement depends on the
+# image and this should not be the thing that stops a legitimate pull.
+AVAIL_GB="$(df -k "$SINGULARITY_TMPDIR" 2>/dev/null \
+            | awk 'NR==2{printf "%d", $4/1048576}' || echo '')"
+if [[ -n "$AVAIL_GB" && "$AVAIL_GB" -lt 10 ]]; then
+    echo "WARNING: only ${AVAIL_GB} GB free on $SINGULARITY_TMPDIR."
+    echo "         Webots unpacks to several GB before it is compressed."
+    echo "         SINGULARITY_TMPDIR=/path/with/room if this runs out."
+    echo
+fi
+
 "$SINGULARITY" pull "$SIF" "$REF"
 
 echo

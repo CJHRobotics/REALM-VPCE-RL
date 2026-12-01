@@ -1,5 +1,7 @@
 """Syntax-check the shell scripts AND the Python embedded in them.
 
+Covers slurm/*.sh and container/*.sh -- both hold scripts that sbatch runs.
+
 `bash -n` validates the shell and says nothing about a heredoc's contents,
 because to bash a heredoc is just text. So a Python syntax error inside one
 is invisible until the job runs it on the cluster -- which is exactly how a
@@ -20,6 +22,12 @@ import sys
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SLURM = f'{REPO}/slurm'
+# container/pull.sh is a job script too, as of 2026-11-30 -- it carries
+# #SBATCH directives so the mksquashfs that converts the image runs on a
+# node instead of the login node. It lives in container/ because every
+# reference to it in container/README.md does, so the glob has to reach
+# there or the submit-dir check below silently stops covering it.
+CONTAINER = f'{REPO}/container'
 
 # <<'TAG' ... TAG, quoted so the shell does no expansion. Only quoted
 # heredocs are checked: an unquoted one has $VAR substituted before python
@@ -30,7 +38,8 @@ HEREDOC = re.compile(
 
 
 def scripts():
-    return sorted(glob.glob(f'{SLURM}/*.sh'))
+    return sorted(glob.glob(f'{SLURM}/*.sh')
+                  + glob.glob(f'{CONTAINER}/*.sh'))
 
 
 def test_shell_syntax():

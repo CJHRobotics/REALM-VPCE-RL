@@ -60,7 +60,7 @@ container/Dockerfile
       │  GitHub Actions: x86_64 runner, root, runs the RUN steps
       ▼
 ghcr.io/cjhrobotics/realm-webots-rl:<tag>        ← tag from container/image.env
-      │  bash container/pull.sh   (singularity pull, no privileges needed)
+      │  sbatch container/pull.sh   (singularity pull, no privileges needed)
       ▼
 ~/REALM-VPCE-RL/webots_<tag>.sif                 (~430 MB, read-only)
 ```
@@ -132,7 +132,7 @@ Editing code never means rebuilding the image.
 5. On GAIVI:
 
 ```bash
-bash container/pull.sh
+sbatch container/pull.sh
 ```
 
 It reads the tag from `image.env`, clears the blob cache, pulls to
@@ -318,7 +318,7 @@ To try it:
    baseline it has to be compared against stays on disk:
 
 ```bash
-REALM_IMAGE_TAG=r2025a-rl-vgl bash container/pull.sh
+REALM_IMAGE_TAG=r2025a-rl-vgl sbatch container/pull.sh
 ```
 
 3. `WEBOTS_SIF=$PWD/webots_r2025a-rl-vgl.sif REALM_RENDER=vgl EMAIL_TO=... sbatch slurm/render_check.sh circ_lm8_r3`
@@ -685,7 +685,7 @@ package was split:
 
 ```bash
 gh workflow run build-webots-image.yml -f tag=r2025a-rl1
-bash container/pull.sh
+sbatch container/pull.sh
 bash slurm/gl_probe.sh --survey
 ```
 

@@ -259,7 +259,7 @@ if [[ ! -x "$SINGULARITY" ]]; then
     exit 1
 fi
 if [[ ! -f "$SIF" ]]; then
-    echo "ERROR: no image at $SIF.  bash container/pull.sh" >&2
+    echo "ERROR: no image at $SIF.  sbatch container/pull.sh" >&2
     exit 1
 fi
 
@@ -335,7 +335,7 @@ if ! "$SINGULARITY" exec "$SIF" test -x "$VGLBIN" 2>/dev/null; then
     echo "           That image predates the VirtualGL layer, so this says"
     echo "           NOTHING about the card. Build this repo's image and pull:"
     echo "             gh workflow run build-webots-image.yml -f tag=r2025a-rl1"
-    echo "             bash container/pull.sh"
+    echo "             sbatch container/pull.sh"
     echo
     echo "VGL-RESULT  $NODE | $DRIVER | $CARD | SKIPPED -- no vglrun in $(basename "$SIF")"
 else
