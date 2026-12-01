@@ -18,21 +18,45 @@
 #      built, you are holding the wrong image and you know it now rather than
 #      three jobs later.
 #
-# RUN IT AS A JOB. Converting the OCI layers to a .sif means mksquashfs over
-# several GB of unpacked rootfs, single-threaded, for minutes. On the login
-# node that is antisocial and slow -- the node is shared with everyone's
-# editing and submitting. There is no GPU in this and no --gres, so it
-# queues on CPU only and should start almost at once.
+# RUN IT ON THE LOGIN NODE. Not a preference -- it is where the disk is, and
+# it took a detour to establish:
+#
+#   * converting the OCI layers to a .sif is mksquashfs over ~3 GB of
+#     unpacked rootfs, with the .sif written beside it, so the peak is
+#     ~3.5 GB of scratch;
+#   * the 1080 Ti nodes have about 1 GB free on /tmp -- measured on two of
+#     them -- and no /scratch, /localscratch or /local at all;
+#   * `sbatch --tmp=8G` is REFUSED AT SUBMISSION ("Temporary disk
+#     specification can not be satisfied"), so SLURM does track TmpDisk here
+#     and no node has that much. Not a pending job: a no;
+#   * $HOME has the room and is the wrong place for it. NFS, quota-limited
+#     by the quota that filled when a venv was built inside the image, and
+#     `df` reports the filesystem rather than the quota, so no pre-check
+#     there means anything.
+#
+# So: the login node, once per image tag, which is where the first pull got
+# through the unpack and into mksquashfs. Ten antisocial minutes.
 #
 # Usage:
-#   sbatch container/pull.sh                    # the pinned tag, on a node
-#   FORCE=1 sbatch container/pull.sh            # replace an existing .sif
-#   REALM_IMAGE_TAG=r2025a-rl2 sbatch container/pull.sh
+#   bash container/pull.sh                      # the pinned tag
+#   FORCE=1 bash container/pull.sh              # replace an existing .sif
+#   REALM_IMAGE_TAG=r2025a-rl2 bash container/pull.sh
 #
-#   bash container/pull.sh                      # still works, on this host
+# Minutes with no output in the middle, so run it under tmux if the
+# connection might drop:
 #
-# sbatch exports the submitting environment by default, so FORCE and
-# REALM_IMAGE_TAG pass through as written above. SUBMIT FROM THE REPO ROOT:
+#   tmux new -d -s sifpull 'cd ~/REALM-VPCE-RL && bash container/pull.sh 2>&1 | tee ~/sifpull.log'
+#   tmux attach -t sifpull            # Ctrl-b d to detach again
+#
+# THE #SBATCH HEADER BELOW IS KEPT AND IS STILL CORRECT. --gres=gpu:1080Ti:1
+# confines the job to nodes this account can use, which is what it was
+# missing when job 650246 landed on a storage node and singularity stopped
+# with "unknown userid 2281533". If the cluster ever gains local scratch,
+# `sbatch container/pull.sh` works with no further edits; today it refuses
+# for space, quickly and with the numbers.
+#
+# sbatch exports the submitting environment, so FORCE and REALM_IMAGE_TAG
+# pass through there as written above. SUBMIT FROM THE REPO ROOT:
 # the .sif is written beside container/, and the check below refuses to
 # guess if it was submitted from somewhere else.
 #
