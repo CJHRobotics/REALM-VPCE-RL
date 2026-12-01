@@ -41,6 +41,27 @@
 # queues accordingly, and most runs do not need it.
 #SBATCH --mem=32G
 #SBATCH --gres=gpu:1080Ti:1
+#SBATCH --exclude=GPU9,GPU22
+#
+# THE EXCLUSION IS BROKEN NODES, NOT CARD CAPABILITY -- a different thing
+# from the --exclude=GPU1,GPU2,GPU45,... list that --gres=gpu:1080Ti:1
+# replaced, and it is meant to be temporary.
+#
+# GPU9 and GPU22 cannot resolve this account. singularity calls getpwuid()
+# and stops with "unknown userid 2281533" before loading anything, so no
+# container runs there at all. Measured 2026-11-30: every section of
+# gl_probe.sh failed on both (jobs 650497, 650498), while GPU3, GPU4, GPU6
+# and GPU8 ran the same .sif from the same NFS path and reported the card as
+# their renderer. Two of six nodes means a third of submissions thrown away.
+#
+# REMOVE THIS once the admins fix SSSD there. To test whether they have:
+#
+#     srun --nodelist=GPU9 --gres=gpu:1080Ti:1 --time=00:02:00 \
+#          getent passwd "$(id -u)"
+#
+# Output means fixed; empty means still broken. check_account() in
+# slurm/_webots_env.sh reports the same thing from inside a job, so a stale
+# exclusion here costs queue breadth and never correctness.
 #SBATCH --output=slurm/logs/%x-%j.out
 #SBATCH --error=slurm/logs/%x-%j.err
 #SBATCH --mail-type=END,FAIL

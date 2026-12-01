@@ -203,8 +203,49 @@ vglrun_path() {
     printf '%s' "${VGL_BIN:-/opt/VirtualGL/bin/vglrun}"
 }
 
+# CAN THIS NODE RESOLVE YOUR ACCOUNT? singularity calls getpwuid() to build
+# the container's passwd entry, and when the node cannot answer it stops with
+#
+#     WARNING: Could not lookup the current user's information: user: unknown userid 2281533
+#     FATAL:   Couldn't determine user account information: user: unknown userid 2281533
+#
+# which names nothing actionable. Accounts here come from AD through SSSD --
+# the login shell shows the realm, chamilton4@forest.usf.edu -- so a node
+# whose SSSD is not answering cannot run ANY container, and that is a
+# property of the node, not of the image or the job.
+#
+# Measured 2026-11-30: GPU9 and GPU22 both fail this way. Every section of
+# gl_probe.sh failed on GPU9 (jobs 650497, 650498) while GPU3, GPU4, GPU6 and
+# GPU8 ran the same .sif from the same NFS path without complaint. It is
+# almost certainly also what killed the pull job that landed outside the
+# 1080 Ti set.
+#
+# getent asks the same name service getpwuid() does, so this predicts the
+# failure exactly and costs nothing. It FAILS the preflight, because there is
+# no configuration under which the job could then run.
+check_account() {
+    command -v getent >/dev/null 2>&1 || return 0
+    getent passwd "$(id -u)" >/dev/null 2>&1 && return 0
+    {
+        echo "  ERROR: $(hostname -s 2>/dev/null || echo 'this node') cannot"
+        echo "         resolve uid $(id -u) to an account. singularity will"
+        echo "         stop with 'unknown userid' before loading a world."
+        echo
+        echo "         THE NODE, not the image and not this job. Accounts come"
+        echo "         from AD via SSSD and this one is not answering; nothing"
+        echo "         here can work around it."
+        echo
+        echo "         Known bad as of 2026-11-30: GPU9, GPU22. The Webots job"
+        echo "         scripts exclude them. If this fires on another node,"
+        echo "         add it there and tell the admins -- it affects every"
+        echo "         container job on that machine, not just this one."
+    } >&2
+    return 1
+}
+
 preflight() {
     echo "--- preflight: $PYTHON_BIN inside the image ---"
+    check_account || return 1
     image_stamp
     check_card
 

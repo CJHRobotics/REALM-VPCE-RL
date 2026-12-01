@@ -639,15 +639,54 @@ about hardware:
   `/opt/VirtualGL` and extends no `PATH`, and the Dockerfile only ever added
   `$WEBOTS_HOME`, so `command -v vglrun` failed even in an image that had it.
 
-**GPU9 and GPU22 are not a hardware result.** They report no `vglrun` in
-`webots_r2025a-rl1.sif` — a single file on shared NFS that the other four had
-just read successfully. Those cannot both be true, so the check was wrong:
-it read any non-zero exit from `singularity exec ... test -x` as "the binary
-is absent", which is also what a failed exec gives, and `2>/dev/null` threw
-away the distinction. The likeliest cause is the survey racing the pull that
-had just written that file. The check is three-way now — PRESENT, ABSENT,
-INCONCLUSIVE — and an exec failure prints what singularity said instead of
-being interpreted. Re-run those two.
+### GPU9 and GPU22 cannot resolve this account
+
+Not a hardware result, and not about VirtualGL. The re-probe (jobs 650497,
+650498) came back `INCONCLUSIVE` and said why — **every** section had failed,
+with the same two lines each time:
+
+```
+WARNING: Could not lookup the current user's information: user: unknown userid 2281533
+FATAL:   Couldn't determine user account information: user: unknown userid 2281533
+```
+
+singularity calls `getpwuid()` to build the container's passwd entry. Accounts
+here come from AD through SSSD — the login shell shows the realm,
+`chamilton4@forest.usf.edu` — and on those two nodes it is not answering, so
+**no container runs there at all**. GPU3, GPU4, GPU6 and GPU8 read the same
+`.sif` from the same NFS path in the same hour and reported the card.
+
+This is almost certainly also what killed the pull job earlier, which was
+read at the time as having landed on a storage node with no access. It did
+not need to have: a compute node in `general` does this.
+
+Two consequences:
+
+- **`check_account()` runs first in `preflight()`**, so any Webots job on
+  such a node stops in seconds saying the node cannot resolve the account,
+  instead of leaving singularity's `unknown userid` to be interpreted. It
+  asks `getent passwd $(id -u)`, which is the same name service
+  `getpwuid()` uses, so it predicts the failure exactly.
+- **The four Webots job scripts carry `--exclude=GPU9,GPU22`.** Two of six
+  nodes is a third of submissions thrown away. That exclusion is *broken
+  nodes*, which is a different thing from the card-capability list that
+  `--gres=gpu:1080Ti:1` replaced, and it is meant to be temporary. To test
+  whether the admins have fixed it:
+
+  ```bash
+  srun --nodelist=GPU9 --gres=gpu:1080Ti:1 --time=00:02:00 getent passwd "$(id -u)"
+  ```
+
+  Output means fixed. A stale exclusion costs queue breadth and never
+  correctness, because `check_account()` reports the same fact from inside a
+  job.
+
+And the check that produced the earlier `SKIPPED` rows was wrong too: it read
+any non-zero exit from `singularity exec ... test -x` as "the binary is
+absent", which is also what a failed exec gives, and `2>/dev/null` discarded
+the distinction. It is three-way now — PRESENT, ABSENT, INCONCLUSIVE — and an
+exec failure prints what singularity said rather than being interpreted.
+Without that fix this would still read as a VirtualGL problem.
 
 ### What this does NOT establish
 
