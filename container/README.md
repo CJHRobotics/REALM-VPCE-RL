@@ -689,9 +689,24 @@ Two consequences:
   srun --nodelist=GPU9 --gres=gpu:1080Ti:1 --time=00:02:00 getent passwd "$(id -u)"
   ```
 
-  Output means fixed. It is SSSD on the node: `/home` mounts and reads fine
-  there by uid, so storage is up and only the name service is down, and it
-  breaks every container job on that machine rather than only these.
+  Output means fixed. **The cause is known** (measured 2026-12-01, jobs
+  652406 and 652408) and it is `nsswitch.conf` drift between nodes, not AD
+  being down:
+
+  | node | `passwd:` line | resolves? |
+  |---|---|---|
+  | GPU8 | `files slurm` | yes |
+  | GPU9 | `files sss systemd` | no |
+
+  The working nodes go through `nss_slurm`, which reads the user out of the
+  job credential `slurmd` already holds, so they never query AD at all.
+  GPU9 and GPU22 were left on the stock SSSD path and SSSD is not answering
+  there. `id` shows it precisely: GPU8 prints
+  `uid=2281533(chamilton4@forest.usf.edu)`, GPU9 prints the same uid as a
+  bare number. SLURM delivers the right uid, gid and groups on both; only
+  the mapping to names is missing. So the fix is one line per node rather
+  than a domain-join investigation, and it breaks every container job on
+  those machines rather than only these.
 
   `container/pull.sh` keeps an exclusion of its own for a different reason:
   its `--gres` exists to keep the pull off storage and infrastructure nodes

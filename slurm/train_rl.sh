@@ -141,24 +141,43 @@
 # happens every time is just a broken node you have chosen to keep in the
 # pool.
 #
-# So the exclusion stays until the account resolves. To test whether it
-# does:
+# THE CAUSE IS KNOWN, and it is nsswitch drift between nodes rather than
+# anything to do with this repo, the image, or AD being down. Measured
+# 2026-12-01, jobs 652406 and 652408:
 #
-#     srun --nodelist=GPU9 --gres=gpu:1080Ti:1 --time=00:02:00 \
-#          getent passwd "$(id -u)"
+#     GPU8   passwd: files slurm         <- resolves
+#     GPU9   passwd: files sss systemd   <- does not
 #
-# Output means fixed, and then this line should go. Empty means still
-# broken. Compare a working node in the same breath -- the difference is
-# what an admin ticket needs:
+# The working nodes resolve accounts through nss_slurm, which reads the user
+# out of the job credential slurmd is already holding, so they never ask AD
+# at all. GPU9 and GPU22 were left on the stock SSSD path, and SSSD is not
+# answering there. `id` shows it exactly: GPU8 prints
+# uid=2281533(chamilton4@forest.usf.edu) with every group named, GPU9 prints
+# the same uid and gids as bare numbers. SLURM is delivering the right uid,
+# gid and supplementary groups on both -- only the mapping to names is
+# missing.
+#
+# So the fix is one line per node, making /etc/nsswitch.conf match the
+# working ones, and not a Kerberos or domain-join investigation. Worth
+# stating in the ticket: the two cost very different amounts of admin time.
+# It breaks every container job on those machines, not just this one.
+#
+# To re-check, and to produce the comparison a ticket needs:
 #
 #     for N in GPU8 GPU9; do echo "=== $N ==="; srun --nodelist=$N \
 #       --gres=gpu:1080Ti:1 --time=00:02:00 bash -c \
-#       'getent passwd "$(id -u)" || echo FAILS; systemctl is-active sssd'; \
-#     done
+#       'id; getent passwd "$(id -u)" || echo FAILS; \
+#        grep -E "^(passwd|group):" /etc/nsswitch.conf'; done
 #
-# It is SSSD on the node, not this repo and not the image: /home mounts and
-# reads fine there by uid, so storage is up and only the name service is
-# down. It breaks every container job on that machine, not just this one.
+# When GPU9 prints a name, this --exclude line should go.
+#
+# Two checks that LOOK diagnostic from inside a job and are not. `systemctl
+# is-active sssd` returns "Transport endpoint is not connected" on every
+# node, working ones included, because systemd's bus is not reachable from
+# the job's context. `ls /var/lib/sss/db` is Permission denied everywhere
+# because it is 0700 root -- and the directory exists on GPU8 too, which
+# only means sssd is installed there, not that it is used. Neither tells you
+# anything; the nsswitch line tells you everything.
 #
 # 16 CPUS, NOT 32, IS THE PART THAT HELPED AND IT STAYS. --cpus-per-task is
 # a scheduling filter, not an allocation: under --exclusive the job gets the
