@@ -284,21 +284,35 @@ OBS_TEXTURES = [
 
 # --------------------------------------------------------- sampling density
 #
-# The r = 10 arena's grid came out at 0.09372 m -- 30,147 positions over the
-# 264.8 m^2 its obstacles left free, 113.8 positions per m^2. This arena is
-# collected at 1.5x THAT DENSITY, so spacing goes down by sqrt(1.5).
+# The r = 10 arena's grid came out at 0.09372 m -- 30,162 positions over the
+# 264.8 m^2 its obstacles left free, 113.9 positions per m^2. These arenas
+# use THE SAME SPACING, so the floor is covered at the same density and a
+# per-area statistic from here sits directly beside one from there.
 #
-# Note what this gives up. Every arena under `vpce/` and the r = 10 arena
-# here carry ~30,100 positions REGARDLESS of area, deliberately, so that
-# field count could not scale with area whether or not the model did
-# anything (see collect_data.py). Holding density instead of count breaks
-# that: at r = 15 the grid is ~114,000 positions, roughly 3.8x the r = 10
-# arena's, and a field count from this arena is therefore NOT comparable
-# with one from those. It is comparable between the two arenas in this
-# file, which are the same grid to the row, and that is the comparison the
-# texture pair exists to make.
+# THE COUNT STILL RISES, because the floor did. At r = 15 the obstacles
+# leave 651-670 m^2 free against the r = 10 arena's 264.8, so an equal
+# density is ~74,000-76,000 positions, about 2.53x as many. There is no
+# setting that holds both density and count across arenas of different
+# size; one of them has to move, and the choice is which comparison stays
+# clean.
+#
+# Density is the one that was chosen. Every arena under `vpce/` and the
+# r = 10 arena here carry ~30,100 positions REGARDLESS of area,
+# deliberately, so that field count could not scale with area whether or
+# not the model did anything (see collect_data.py). That convention still
+# does not hold here -- it cannot, at a fixed density -- so a raw field
+# COUNT from these arenas is not comparable with one from those. A field
+# count per square metre is.
+#
+# This was briefly 1.5x the r = 10 density (spacing 0.0765 m, ~114,000
+# positions). It was reverted on 2026-12-02: 1.5x density over 2.53x the
+# floor is 3.8x the rows, which put the collection at 8.8 GB an arena and
+# the agglomeration's N x N working set at 129 GB, past what a 128 GB node
+# can hold. Equal density is 5.9 GB and 66 GB. If a denser grid is ever
+# wanted, raise DENSITY_X and re-read those two numbers first -- both go
+# as N^2 in the fit.
 REF_SPACING = 0.09372
-DENSITY_X   = 1.5
+DENSITY_X   = 1.0
 SPACING     = REF_SPACING / np.sqrt(DENSITY_X)
 
 

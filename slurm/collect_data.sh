@@ -164,27 +164,33 @@
 #   arena                 positions      rows     live     peak
 #   circ_lm8_* / corr_*      30,100   241,000   6.6 GB    10 GB
 #   circ_lm10_r10_o20        30,162   241,296   6.6 GB    10 GB
-#   circ_lm10_r15_o10       114,493   915,944  27.8 GB    42 GB
-#   circ_lm10_r15_o10_tex   114,493   915,944  27.8 GB    42 GB
-#   circ_lm10_r15_o20       111,238   889,904  27.0 GB    41 GB
-#   circ_lm10_r15_o20_tex   111,238   889,904  27.0 GB    41 GB
+#   circ_lm10_r15_o10        76,309   610,472  18.5 GB    28 GB
+#   circ_lm10_r15_o10_tex    76,309   610,472  18.5 GB    28 GB
+#   circ_lm10_r15_o20        74,121   592,968  18.0 GB    27 GB
+#   circ_lm10_r15_o20_tex    74,121   592,968  18.0 GB    27 GB
 #
-# The r = 15 arenas are collected at 1.5x the r = 10 arena's samples per
-# square metre over 2.5x the area, so they are ~3.8x the rows, and 32G was
-# a straight OOM for them. 64G leaves room for Webots, Xvfb and the image
-# batch on top. The o20 arenas are slightly smaller than the o10 ones for
-# the obvious reason: ten more obstacles take ten more keep-outs of floor
-# out of the grid.
+# The r = 15 arenas are collected at the SAME samples per square metre as
+# the r = 10 arena, over 2.5x the floor, so they are ~2.5x the rows. 64G
+# leaves room for Webots, Xvfb and the image batch on top; 32G would not.
+# The o20 arenas are slightly smaller than the o10 ones for the obvious
+# reason: ten more obstacles take ten more keep-outs of floor out of the
+# grid.
+#
+# These were briefly collected at 1.5x that density -- 114,493 positions,
+# 42 GB peak here and 123 GB in the agglomeration, which no 128 GB node
+# could hold. See the note at DENSITY_X in make_rl_env_r15.py before
+# raising it again: the fit's working set goes as N^2, so a grid this job
+# can afford is not necessarily one the fit can.
 # It must stay well under 128G: that is the physical RAM of the 1080 Ti
 # nodes, SLURM offers slightly less than physical, and a request at or above
 # it can never be satisfied -- see the node table in slurm/README.md.
 #
-# WALLTIME at 114,493 positions (the largest of the four), from the
+# WALLTIME at 76,309 positions (the largest of the four), from the
 # per-position figures above:
 #
-#   32-core node, GPU           0.7 h   <- the normal path, well inside 24 h
-#   64-core node, llvmpipe      9.2 h
-#   32-core node, llvmpipe     36.7 h   <- EXCEEDS the 24 h wall
+#   32-core node, GPU           0.5 h   <- the normal path
+#   64-core node, llvmpipe      6.1 h
+#   32-core node, llvmpipe     24.5 h   <- EXCEEDS the 24 h wall
 #
 # Software rendering used to fit an arena in 9.7 h and no longer does. If
 # preflight() reports llvmpipe on a 32-core node, kill the job rather than
