@@ -23,7 +23,7 @@
 #SBATCH --time=24:00:00
 #SBATCH --nodes=1
 #SBATCH --cpus-per-task=32
-#SBATCH --mem=32G
+#SBATCH --mem=64G
 #SBATCH --gres=gpu:1080Ti:1
 #SBATCH --exclude=GPU9,GPU22
 #
@@ -96,8 +96,43 @@
 # The --gres type is the guard; there is no renderer check, after one
 # 12-minute arena silently become a ten-hour one.
 #
-# Memory: ~241k rows x 7,364 float32 features is ~7.1 GB held live, plus the
-# image batch, hence 32G. Resumability is per arena, not within one --
+# MEMORY: 64G, RAISED FROM 32G FOR THE r = 15 ARENAS.
+#
+# PovDataset holds the whole dataset in RAM -- add_observation appends each
+# field to a plain Python list -- and save_dataset then calls np.array() on
+# each list while the list is still alive, so the peak is everything held
+# live PLUS a contiguous copy of the widest field.
+#
+# 7,364 float32 per heading row, 8 headings per position:
+#
+#   arena                 positions      rows     live     peak
+#   circ_lm8_* / corr_*      30,100   241,000   6.6 GB    10 GB
+#   circ_lm10_r10_o20        30,162   241,296   6.6 GB    10 GB
+#   circ_lm10_r15_o10       114,493   915,944  27.8 GB    42 GB
+#   circ_lm10_r15_o10_tex   114,493   915,944  27.8 GB    42 GB
+#   circ_lm10_r15_o20       111,238   889,904  27.0 GB    41 GB
+#   circ_lm10_r15_o20_tex   111,238   889,904  27.0 GB    41 GB
+#
+# The r = 15 arenas are collected at 1.5x the r = 10 arena's samples per
+# square metre over 2.5x the area, so they are ~3.8x the rows, and 32G was
+# a straight OOM for them. 64G leaves room for Webots, Xvfb and the image
+# batch on top. The o20 arenas are slightly smaller than the o10 ones for
+# the obvious reason: ten more obstacles take ten more keep-outs of floor
+# out of the grid.
+# It must stay well under 128G: that is the physical RAM of the 1080 Ti
+# nodes, SLURM offers slightly less than physical, and a request at or above
+# it can never be satisfied -- see the node table in slurm/README.md.
+#
+# WALLTIME at 114,493 positions (the largest of the four), from the
+# per-position figures above:
+#
+#   32-core node, GPU           0.7 h   <- the normal path, well inside 24 h
+#   64-core node, llvmpipe      9.2 h
+#   32-core node, llvmpipe     36.7 h   <- EXCEEDS the 24 h wall
+#
+# Software rendering used to fit an arena in 9.7 h and no longer does. If
+# preflight() reports llvmpipe on a 32-core node, kill the job rather than
+# letting it time out: resumability is per arena, not within one --
 # collect_data writes the .h5 only at the end -- so a timeout loses that
 # arena's whole run.
 # --------------------------------------------------------------------------

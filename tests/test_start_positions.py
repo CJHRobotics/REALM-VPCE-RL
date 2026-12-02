@@ -117,18 +117,60 @@ def test_starts_are_reachable_at_all():
     return f'{checked} starts, all outside the goal and inside the budget'
 
 
+# Arenas whose starts sit on ONE SIDE of the goal on purpose.
+#
+# The default rule below is the right one and stays the default: starts
+# bunched on one side teach a single approach, and the goal's surroundings
+# are only ever seen from one set of bearings. It assumes, though, that the
+# starts CAN ring the goal, which is true of a goal at the centre of the
+# disc and false by design of the r = 15 pair. Those put the goal in the
+# north and the four starts east, west, south-east and south-west of it:
+# the southern half is open floor the agent crosses, the obstacle field
+# sits between that floor and the goal, and every approach is therefore
+# from the south. A north start would be approaching from inside the
+# obstacle field with nothing open behind it, which is a different task.
+#
+# They are held to the weaker rule instead -- the starts must still SPAN a
+# wide arc of bearings, so the goal is entered from several directions even
+# though all of them are southerly. Put an arena here only when its
+# one-sidedness is a stated property of the design, never to quiet a
+# layout that came out lopsided by accident. All four r = 15 arenas share
+# one set of starts, so they stand or fall together here.
+ONE_SIDED = {'circ_lm10_r15_o10.xml', 'circ_lm10_r15_o10_tex.xml',
+             'circ_lm10_r15_o20.xml', 'circ_lm10_r15_o20_tex.xml'}
+MAX_GAP = 135       # degrees of bearing with no start in it
+# Degrees of bearing the starts of a one-sided arena must still cover. The
+# r = 15 pair's four starts are 45 degrees apart and span 135, so this
+# leaves them 15 degrees of margin. Do not raise it to 135: the XML stores
+# positions to four decimals, which moves a bearing by ~1e-4 degrees, and a
+# floor set exactly at the design value fails on the rounding alone.
+MIN_SPAN = 120
+
+
 def test_starts_spread_around_the_arena():
     """Starts clustered on one side teach only one approach direction."""
+    worst = []
     for name, goal, starts, _walls in arenas_with_starts():
         g = (goal['x'], goal['y'])
         bearings = sorted(math.degrees(math.atan2(p['y'] - g[1],
                                                   p['x'] - g[0])) % 360
                           for p in starts)
         gaps = [(b - a) % 360 for a, b in zip(bearings, bearings[1:] + bearings[:1])]
-        assert max(gaps) <= 135, (
-            f'{name} leaves a {max(gaps):.0f} degree gap with no start in '
+        gap = max(gaps)
+        if name in ONE_SIDED:
+            span = 360 - gap
+            assert span >= MIN_SPAN, (
+                f'{name} is listed as one-sided, but its starts span only '
+                f'{span:.0f} degrees of bearing around the goal; the agent '
+                f'approaches from too narrow an arc even for a one-sided '
+                f'arena')
+            worst.append((span - 360, f'{name} spans {span:.0f} deg'))
+            continue
+        assert gap <= MAX_GAP, (
+            f'{name} leaves a {gap:.0f} degree gap with no start in '
             f'it; the agent never approaches from that side')
-    return f'largest bearing gap {max(gaps):.0f} deg'
+        worst.append((gap, f'{name} gap {gap:.0f} deg'))
+    return 'worst: ' + max(worst)[1]
 
 
 def point_seg_dist(px, py, w):

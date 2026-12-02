@@ -56,6 +56,34 @@ Textures are image files used by panel landmarks or walls. The parser treats tex
 
 That's it — no parser or Python changes required.
 
+### Generated wall textures
+
+Twenty of the files in `wall_textures/` are the obstacle textures for the
+`circ_lm10_r15_*` arenas: `caution_tape.jpg`, which predates them, and
+nineteen written by `wall_textures/make_wall_textures.py`. The `o10_tex`
+arena uses the first ten, `o20_tex` all twenty, so an obstacle at a given
+rank wears the same texture in both. Regenerate with
+
+```
+python simulation/protos/world_objects/textures/wall_textures/make_wall_textures.py
+```
+
+They are generated rather than downloaded so the only difference between
+the two arenas is the one being manipulated — a stock photo set would vary
+in exposure, sharpness, scale and JPEG history at the same time. Read that
+script's docstring before adding a tenth: it explains why the files are
+1024 × 512 with a 128 × 64 px unit cell (`wall.proto` maps UVs metrically
+against the longest edge, so a wall shows only a band off the bottom of the
+image, stretched — a cell that is square in the file renders 2:1 on the
+wall), and how the set is spaced over hue and over edge orientation so the
+colour histogram and HOG separate them independently. The script ends by
+measuring that: it runs the dataset's own extractor over every texture,
+resampled to the camera's 224 px, and refuses to finish if any pair is
+closer than 0.35 cosine on the better of the two channels. **Append to its
+`TEXTURES` list, never insert** — `make_rl_env_r15.py` walks it in order to
+assign a texture per obstacle, so inserting repaints every obstacle after
+the insertion point in an arena that may already have a dataset behind it.
+
 ---
 
 ## Adding a New World Object PROTO

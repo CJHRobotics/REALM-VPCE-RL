@@ -30,7 +30,7 @@ bash slurm/collect_data.sh --submit
 
 | script | job name | time | mem | GPU | what it runs |
 |---|---|---|---|---|---|
-| `collect_data.sh` | `collect` | 24 h | 32 G | `gpu:1` | renders one arena headless in Webots and writes its feature dataset, via `simulation/controllers/collect_data`. Needs the Singularity image; `_webots_env.sh` sets it up |
+| `collect_data.sh` | `collect` | 24 h | 64 G | `gpu:1` | renders one arena headless in Webots and writes its feature dataset, via `simulation/controllers/collect_data`. Needs the Singularity image; `_webots_env.sh` sets it up |
 | `render_check.sh` | `render-chk` | 1 h | 16 G | `gpu:1` | is the headless renderer actually producing images? Run this before a long collection |
 
 `check_dataset.py` and `report_collection.py` are helpers called by
