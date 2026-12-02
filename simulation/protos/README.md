@@ -58,11 +58,11 @@ That's it — no parser or Python changes required.
 
 ### Generated wall textures
 
-Twenty of the files in `wall_textures/` are the obstacle textures for the
-`circ_lm10_r15_*` arenas: `caution_tape.jpg`, which predates them, and
-nineteen written by `wall_textures/make_wall_textures.py`. The `o10_tex`
-arena uses the first ten, `o20_tex` all twenty, so an obstacle at a given
-rank wears the same texture in both. Regenerate with
+Twenty of the files in `wall_textures/` are obstacle textures:
+`caution_tape.jpg`, which predates them, and nineteen written by
+`wall_textures/make_wall_textures.py`. An arena uses the first N of them,
+one per obstacle, so an obstacle at a given rank keeps its texture across
+rebuilds. Regenerate with
 
 ```
 python simulation/protos/world_objects/textures/wall_textures/make_wall_textures.py

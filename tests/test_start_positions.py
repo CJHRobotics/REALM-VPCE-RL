@@ -134,10 +134,9 @@ def test_starts_are_reachable_at_all():
 # wide arc of bearings, so the goal is entered from several directions even
 # though all of them are southerly. Put an arena here only when its
 # one-sidedness is a stated property of the design, never to quiet a
-# layout that came out lopsided by accident. All four r = 15 arenas share
+# layout that came out lopsided by accident. Both arenas of a pair share
 # one set of starts, so they stand or fall together here.
-ONE_SIDED = {'circ_lm10_r15_o10.xml', 'circ_lm10_r15_o10_tex.xml',
-             'circ_lm10_r15_o20.xml', 'circ_lm10_r15_o20_tex.xml'}
+ONE_SIDED = {'circ_lm10_r10_o10.xml', 'circ_lm10_r10_o10_tex.xml'}
 MAX_GAP = 135       # degrees of bearing with no start in it
 # Degrees of bearing the starts of a one-sided arena must still cover. The
 # r = 15 pair's four starts are 45 degrees apart and span 135, so this

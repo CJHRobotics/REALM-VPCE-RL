@@ -29,7 +29,12 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from realm_tools.rl_lib.callbacks import (ExtraStepStopper, extra_step_ratio,
                                           human_count, human_time)
 
-OPTIMAL = {0: 16, 1: 10, 2: 18, 3: 10}      # circ_lm10_r10_o20, measured
+# A fixture, not a claim about any arena: the episode step counts below are
+# tuned against these four, so changing them re-scales every extra-step ratio
+# in the file and breaks tests that assert on specific ones. They were once
+# circ_lm10_r10_o20's measured optima; that arena is gone and these stay as
+# the four numbers the cases were written around.
+OPTIMAL = {0: 16, 1: 10, 2: 18, 3: 10}
 CAP = 200
 
 

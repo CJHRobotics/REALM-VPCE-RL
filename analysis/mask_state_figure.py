@@ -41,7 +41,7 @@ always the view toward bearing i and the observation does not turn with the
 robot. The tile matching the chosen action is outlined, which is the whole
 connection between the strip and panel A.
 
-    python analysis/mask_state_figure.py --run circ_lm10_r10_o20_ppo_s0 --step 10
+    python analysis/mask_state_figure.py --run circ_lm10_r10_o10_ppo_s0 --step 10
 
 DRAFT STATUS: the probe does not yet save camera frames, so unless
 <probe>/panoramas.npz exists the strip is SYNTHESISED here by ray-casting

@@ -15,7 +15,7 @@ frames, scrubbing lands between keyframes, and some players drop it to a
 still. Holding each image for 30 identical frames gives the same one-second
 cadence in a file everything will play. --fps changes the dwell.
 
-    python analysis/mask_video.py --run circ_lm10_r10_o20_ppo_s0
+    python analysis/mask_video.py --run circ_lm10_r10_o10_ppo_s0
     python analysis/mask_video.py --run <tag> --fps 2 --starts 1
 """
 

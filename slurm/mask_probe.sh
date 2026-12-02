@@ -8,9 +8,9 @@
 # has to be able to make, and the reason this is a job rather than a script
 # over a saved array.
 #
-#   sbatch slurm/mask_probe.sh circ_lm10_r10_o20
+#   sbatch slurm/mask_probe.sh circ_lm10_r10_o10
 #   REALM_RUN_TAG=circ_lm8_r10_ppo_s0 sbatch slurm/mask_probe.sh circ_lm8_r10
-#   REALM_MASK_L1=1e-2 sbatch slurm/mask_probe.sh circ_lm10_r10_o20
+#   REALM_MASK_L1=1e-2 sbatch slurm/mask_probe.sh circ_lm10_r10_o10
 #
 # Needs a trained run and its fitted fields:
 #   data/vpce/rl_runs/<tag>/model.zip
@@ -144,7 +144,7 @@
 
 set -euo pipefail
 
-ARENA="${1:-circ_lm10_r10_o20}"
+ARENA="${1:-circ_lm10_r10_o10}"
 shift || true
 WEBOTS_EXTRA=("$@")
 

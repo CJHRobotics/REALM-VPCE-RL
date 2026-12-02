@@ -80,10 +80,26 @@ POSITIONS_FILE_FALLBACK = 'circ_lm8_r3_positions.csv'
 BATCH_SIZE = 500
 
 # Feature extraction flags — set to False to exclude a descriptor.
-# The output vector always follows the order: colour hist · spatial.
+#
+# SPATIAL IS OFF from 2026-12-02. It was a downsampled copy of the image,
+# 3072 floats a heading against HOG's 3780 and the colour histogram's 512 —
+# 42% of every row, and the largest block after HOG. Dropping it takes the
+# per-heading vector from 7,364 floats to 4,292, which is 42% off the
+# dataset on disk and the same off the feature matrix the agglomeration
+# holds live.
+#
+# It is the block with the least claim to a place in the model: HOG already
+# carries image structure and the colour histogram already carries
+# appearance, while a downsampled image is a lower-resolution mixture of
+# both, correlated with each. Lidar stays, because it is the landmark-null
+# control and nothing else measures geometry directly.
+#
+# A dataset collected under one flag set is not interchangeable with one
+# collected under another — channels.py's CHANNEL_SETS names which blocks
+# exist, and 'visual' was redefined with this change.
 USE_HOG        = True
 USE_COLOR_HIST = True
-USE_SPATIAL    = True
+USE_SPATIAL    = False
 
 thetas = [0.0, 0.7854, 1.5708, 2.3562, 3.1416, 3.9270, 4.7124, 5.4978]
 

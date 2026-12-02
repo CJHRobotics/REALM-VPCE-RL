@@ -1,59 +1,44 @@
-"""Generate the four r = 15 arenas: open south, cluttered north.
+"""Generate the arena pair: open south, cluttered north.
 
-    circ_lm10_r15_o10        disc, r = 15, 10 landmarks, 10 obstacles,
+    circ_lm10_r10_o10        disc, r = 10, 10 landmarks, 10 obstacles,
                              every obstacle in caution tape
-    circ_lm10_r15_o10_tex    the SAME layout, one distinct texture per
+    circ_lm10_r10_o10_tex    the SAME layout, one distinct texture per
                              obstacle
-    circ_lm10_r15_o20        20 obstacles reaching further out, caution
-                             tape again
-    circ_lm10_r15_o20_tex    the SAME layout, twenty distinct textures
 
-Two pairs, crossed: obstacle count (10 or 20) against whether the
-obstacles are distinguishable from each other. Within a pair the geometry
-is identical to the fourth decimal and the collection grid is identical to
-the row, so the texture comparison is clean. Across pairs the radius,
-goal, starts, landmarks, sampling density and every acceptance test are
-the same, so the count comparison is clean too. See VARIANTS below for
-what the count costs in reach, and why.
+One pair, crossed on a single attribute: whether the obstacles are
+distinguishable from one another. The geometry is identical to the fourth
+decimal and the collection grid is identical to the row, so the texture
+comparison is uncontaminated by layout.
 
-This is a second design in `vpce-rl/`, not a replacement for
-`circ_lm10_r10_o20`. That arena is a uniform scatter of twenty obstacles
-over a 10 m disc with the goal at its centre: difficulty is the same
-everywhere and the task is the same from every bearing. This one is
-deliberately not uniform.
+WHAT THE DESIGN IS FOR. An arena with the goal at its centre is solvable by
+distance to the goal alone: the policy "move whichever way reduces it"
+works from everywhere, and a representation encoding nothing but a bearing
+would score as well as one encoding place. A uniform scatter of obstacles
+breaks that but leaves difficulty the same everywhere, so a policy's score
+is one number with no internal structure to inspect.
 
-WHAT IS DIFFERENT AND WHY.
+This arena is deliberately not uniform. The goal sits at (0, 5) -- due
+north, half way from the centre to the wall -- and no obstacle crosses
+y = 0, so the entire southern half of the disc is empty floor. Obstacle
+density then RISES toward the goal: full weight within 2 m of it, fading
+linearly to nothing at 7 m. An episode therefore has two regimes. The long
+approach is open, where a policy needs only a coarse sense of which way is
+north. The endgame is cluttered, where the straight line is usually blocked
+and the policy has to know where it is to pick a side. A representation
+that only encodes a bearing can do the first half and will fail the second,
+and the two halves are separable in the logs.
 
-OPEN SOUTH, CLUTTERED NORTH. The goal sits at (0, 7.5) -- due north, half
-way from the centre to the wall -- and no obstacle crosses y = 0, so the
-entire southern half of the disc is empty floor. Obstacle density then
-RISES toward the goal: full weight within 3 m of it, fading linearly to
-nothing at 9 m. An episode therefore has two regimes. The long approach is
-open, where a policy needs only a coarse sense of which way is north and
-the camera sees mostly wall panels. The endgame is cluttered, where the
-straight line is usually blocked and the policy has to know where it is to
-pick a side. A representation that only encodes a bearing can do the first
-half and will fail the second, and the two halves are separable in the
-logs, which the uniform arena cannot offer.
-
-That split is also the reason for an arena this big. At r = 10 with the
-goal at the centre there is no room for a long open run and a dense field
-both; at r = 15 the approach is 10-15 m of open floor and the obstacle
-field is still a 9 m cap around the goal.
-
-HOW MANY OBSTACLES. Ten in roughly 155 m^2 of admissible area is about the
-density twenty had over the whole r = 10 disc, concentrated where it does
-work. Twenty do not fit in that same area at a 1.6 m separation, so the
-o20 variant reaches out to 13 m instead of 9 and spreads its plateau to
-5 m; VARIANTS has the arithmetic. The consequence worth knowing is that
-o20 is not o10 with ten more obstacles dropped in -- it is a wider field
-as well as a denser one, because at this separation it cannot be anything
-else.
+TEN OBSTACLES. Obstacles keep GAP = 1.6 m from one another -- twice the
+0.8 m corridor the lidar action mask will actually enter -- so each needs a
+disjoint capsule of roughly 4.4 m^2 at these lengths. Ten is about 44 m^2
+against the ~100 m^2 of admissible floor north of y = 0 and inside the fade
+radius, which is close to where random sequential packing saturates for
+shapes this elongated. More would not place.
 
 THE TEXTURE PAIR IS THE MANIPULATION. Both arenas are written from ONE
 accepted layout -- same segments, same landmarks, same starts, same goal,
 same collection grid, byte for byte -- and differ only in the `texture`
-attribute on the ten obstacle walls. In `circ_lm10_r15_o10` all ten are
+attribute on the ten obstacle walls. In `circ_lm10_r10_o10` all ten are
 caution tape, so an obstacle is identifiable only by where it sits relative
 to the wall panels. In `_tex` each wears its own texture
 (make_wall_textures.py), so an obstacle is a landmark in its own right and
@@ -61,41 +46,48 @@ there are ten more cues inside the arena. Any difference between the two
 runs is attributable to that and to nothing else.
 
 START BEARINGS ARE OFF THE ACTION RAYS, for the reason recorded in
-`vpce/circ_lm8_r10.xml` and carried over from make_rl_env.py: the action
-set is allocentric, so a start whose bearing to the goal is a multiple of
-45 degrees is solvable by repeating one action with no policy at all, and
-that puts a success floor under every condition.
+`vpce/circ_lm8_r10.xml`: the action set is allocentric, so a start whose
+bearing to the goal is a multiple of 45 degrees is solvable by repeating
+one action with no policy at all, and that puts a success floor under every
+condition.
 
 Keeping that property while ALSO putting the starts east, west, southeast
-and southwest of an OFF-CENTRE goal does not work by picking compass
-points and hoping. It is arranged the other way round: the four starts are
-placed along rays leaving the GOAL at -22.5, -67.5, -112.5 and -157.5
-degrees, so each start-to-goal bearing is exactly 22.5 degrees off every
-action ray -- the furthest from one a start can be. Those four rays happen
-to leave a goal at (0, 7.5) heading east-southeast, south-southeast,
-south-southwest and west-southwest, which lands the starts in exactly the
-four quadrants wanted. The distances along them (12, 14, 17 and 19.5 m)
-differ so the four also differ in difficulty.
+and southwest of an OFF-CENTRE goal does not work by picking compass points
+and hoping. It is arranged the other way round: the four starts are placed
+along rays leaving the GOAL at -22.5, -67.5, -112.5 and -157.5 degrees, so
+each start-to-goal bearing is exactly 22.5 degrees off every action ray --
+the furthest from one a start can be. Those four rays happen to leave a
+goal at (0, 5) heading east-southeast, south-southeast, south-southwest and
+west-southwest, which lands the starts in exactly the four quadrants
+wanted. The distances along them differ so the four also differ in
+difficulty.
+
+One consequence is worth stating plainly: because the goal is north and all
+four starts are south of it, the agent never approaches the goal from the
+north. The starts span 135 degrees of approach bearing and leave 225
+unvisited. That is intended -- a northern start would begin inside the
+obstacle field with nothing open behind it, which is a different task --
+but it is a real restriction on what the arenas test, and
+tests/test_start_positions.py carries a scoped exemption for it.
 
 WHAT IS CHECKED BEFORE EITHER FILE IS WRITTEN.
 
-Same proof as make_rl_env.py, plus one more. Obstacles are sampled under a
-minimum separation; the arena is flood-filled at 5 cm with every obstacle
-and the wall inflated by CLEAR = 0.8 m; the goal and all four starts must
-be in one connected component; and A* over the agent's own action set must
-find a route from each start. A layout that fails is discarded whole and
-resampled, never patched.
+Obstacles are sampled under a minimum separation; the arena is flood-filled
+at 5 cm with every obstacle and the wall inflated by CLEAR = 0.8 m; the
+goal and all four starts must be in one connected component; and A* over
+the agent's own action set must find a route from each. A layout that fails
+is discarded whole and resampled, never patched, which would bias the
+obstacle distribution toward whatever the patch does.
 
-The extra check is on the goal itself. A gradient that concentrates
+One more check is on the goal itself. A gradient that concentrates
 obstacles around the goal can ring it, leaving one usable approach -- a
 layout that passes every test above and is still a trick rather than a
 task. So the goal's approach ring is sampled at 36 bearings and at least
-60% of them must be open, which is what GOAL_KEEP was for in the uniform
+60% of them must be open, which is what GOAL_KEEP was for in a flat-density
 arena and has to be stated explicitly once the density is no longer flat.
 
-    python simulation/worlds/environments/vpce-rl/make_rl_env_r15.py
-    REALM_ARENA_SEED=12 python .../make_rl_env_r15.py        # another layout
-    REALM_ARENA_VARIANT=circ_lm10_r15_o20 python .../make_rl_env_r15.py
+    python simulation/worlds/environments/vpce-rl/make_rl_env_open.py
+    REALM_ARENA_SEED=12 python .../make_rl_env_open.py     # another layout
 """
 
 import os
@@ -117,45 +109,40 @@ point_seg_dist = OP.point_seg_dist
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
-RADIUS      = 15.0
+RADIUS      = 10.0
 N_LANDMARKS = 10
 SEED        = int(os.environ.get('REALM_ARENA_SEED', 7))
 
 # --------------------------------------------------------------- variants
 #
-# FOUR arenas, two pairs. Everything outside this table is shared, so the
-# two pairs differ only in how much furniture is in the room and how far
-# out it reaches -- same radius, same goal, same starts, same landmarks,
-# same collection density, same acceptance tests.
+# ONE PAIR, built from one accepted layout. The table is kept because the
+# obstacle count and the two gradient radii are the knobs most likely to be
+# swept, and a dict of them reads better than three constants scattered
+# through the file. Add a row to build a second pair; `build` is called once
+# per row and each gets its own RNG stream, so adding one cannot change the
+# layout of another.
 #
-#   o10   10 obstacles, fading out at  9 m from the goal
-#   o20   20 obstacles, fading out at 13 m
+# THE THREE NUMBERS AND WHAT SETS THEM.
 #
-# WHY o20 HAS TO REACH FURTHER. Obstacles keep GAP = 1.6 m from each other,
-# so each one needs a disjoint capsule of about 5.6 m^2 around it. Twenty
-# of those is 112 m^2, and the o10 region -- the part of the disc that is
-# north of y = 0, between 2 and 9 m from the goal, and a metre clear of the
-# wall -- is only about 155 m^2 of admissible area. Random sequential
-# packing saturates well under 40% for shapes this elongated, so twenty
-# would never place there; the sampler would exhaust its budget and the
-# script would exit. At 13 m the admissible area is about 290 m^2 and
-# twenty fit with room to spare.
+# n_obstacles=10. Obstacles keep GAP = 1.6 m from each other, so each needs
+# a disjoint capsule of about 4.4 m^2 at these lengths. Ten is ~44 m^2
+# against roughly 100 m^2 of admissible floor -- north of y = 0, between
+# GOAL_KEEP and fade_d of the goal, and a metre clear of the wall. Random
+# sequential packing saturates well under 40% for shapes this elongated, so
+# that is close to the limit; more would exhaust the sampler rather than
+# place.
 #
-# OBS_FULL_D rises with it, from 3 to 5 m. Holding it at 3 would have put
-# the extra ten obstacles in the same tight shell as the first ten and
-# ringed the goal; the ring test would then reject layout after layout for
-# a reason the gradient caused. Widening the plateau spreads the extra
-# density over the approach instead of stacking it on the goal, which is
-# also what "more obstacles as you get closer" should look like when there
-# are twice as many.
+# full_d=2, fade_d=7. Full weight within 2 m of the goal, fading linearly to
+# nothing at 7. The fade radius is what makes the southern half empty in
+# practice as well as by rule: the goal sits at y = 5, so 7 m reaches to
+# y = -2 at most and the OBS_Y_MIN rule trims the rest.
 #
-# WHAT DOES NOT CHANGE: OBS_Y_MIN. No obstacle in either pair crosses
-# y = 0, so the southern half of the disc -- 353 m^2, exactly half the
-# arena -- is open floor in all four. That is the large open area, and it
-# is a construction guarantee, not an outcome of the sampling.
+# WHAT DOES NOT CHANGE: OBS_Y_MIN. No obstacle crosses y = 0, so the
+# southern half of the disc -- 157 m^2, exactly half the arena -- is open
+# floor in both arenas. That is the large open area, and it is a
+# construction guarantee, not an outcome of the sampling.
 VARIANTS = [
-    dict(name='circ_lm10_r15_o10', n_obstacles=10, full_d=3.0, fade_d=9.0),
-    dict(name='circ_lm10_r15_o20', n_obstacles=20, full_d=5.0, fade_d=13.0),
+    dict(name='circ_lm10_r10_o10', n_obstacles=10, full_d=2.0, fade_d=7.0),
 ]
 
 # Set by apply_variant() before anything is sampled. They are module
@@ -181,7 +168,7 @@ def apply_variant(v):
 PANEL       = 0.75      # fixed physical cue size, m
 WALL_H      = 0.5
 WALL_THICK  = 0.5       # circular wall
-SUBDIV      = 160       # 128 at r = 10; kept at ~0.6 m per facet at r = 15
+SUBDIV      = 128       # ~0.5 m per facet at r = 10
 HALF_THICK  = 0.015     # half a panel's own thickness
 MARGIN      = 0.2       # collection keep-out from the perimeter wall, m
 
@@ -192,10 +179,10 @@ OBS_H       = 0.5
 OBS_W       = 0.1       # see make_rl_env.py: at the PROTO's 0.012 m default
                         # an obstacle is invisible to the camera edge-on
 OBS_HALF    = OBS_W / 2
-OBS_LEN     = (1.5, 3.0)    # segment length range, m
+OBS_LEN     = (1.0, 2.0)    # segment length range, m
 OBS_MARGIN  = 0.3           # collection keep-out from an obstacle, m
 
-GOAL        = (0.0, 7.5)    # due north, half way out
+GOAL        = (0.0, 5.0)    # due north, half way out
 GOAL_R      = 0.8           # hambot.check_at_goal: distance_to_goal < 0.8
 
 # ---------------------------------------------------- the density gradient
@@ -222,7 +209,7 @@ CLEAR       = 0.8
 GAP         = 2 * CLEAR     # minimum separation between two obstacles
 WALL_GAP    = 1.0           # minimum gap between an obstacle tip and the wall
 START_KEEP  = 1.2           # obstacle keep-out around a start, m
-GOAL_KEEP   = 2.0           # obstacle keep-out around the goal, m
+GOAL_KEEP   = 1.5           # obstacle keep-out around the goal, m
 
 # The goal must stay approachable from most directions, not just one. See
 # the module docstring: a density gradient centred on the goal can ring it.
@@ -238,7 +225,7 @@ RES         = 0.05          # flood-fill resolution, m
 # bearings the agent would have to fly -- are 157.5, 112.5, 67.5 and 22.5
 # degrees, every one of them exactly 22.5 off an action ray.
 START_RAY   = np.radians([-22.5, -67.5, -112.5, -157.5])
-START_DIST  = [12.0, 17.0, 19.5, 14.0]      # along the ray, m
+START_DIST  = [8.0, 11.0, 12.5, 9.0]        # along the ray, m
 START_LABEL = ['east', 'south-east', 'south-west', 'west']
 
 COLORS = [(1.00, 0.00, 0.00), (0.00, 1.00, 0.00), (0.00, 0.00, 1.00),
@@ -253,12 +240,10 @@ CAUTION = TEX_DIR + 'caution_tape.jpg'
 # textures, caution tape among them so the pair shares one member and the
 # uniform arena is not a texture the varied arena never shows. The
 # `plot` colour is this texture's dominant hue, used only in the figure.
-# Obstacle k gets OBS_TEXTURES[k]. The o10 pair uses the first ten, the o20
-# pair all twenty, so an obstacle at a given rank wears the same texture in
-# both -- the two pairs are then comparable obstacle by obstacle and not
-# just in aggregate. ORDER MUST MATCH make_wall_textures.TEXTURES, with
-# caution tape first: that file's own comment says to append rather than
-# insert, for the same reason.
+# Obstacle k gets OBS_TEXTURES[k], the first N of them. ORDER MUST MATCH
+# make_wall_textures.TEXTURES, with caution tape first: that file's own
+# comment says to append rather than insert, because an obstacle at a given
+# rank should keep its texture across rebuilds and across any future pair.
 OBS_TEXTURES = [
     ('caution_tape.jpg',        '#e8b100', 'yellow · diagonal'),
     ('brick_red.png',           '#a8402f', 'red · running bond'),
@@ -284,33 +269,19 @@ OBS_TEXTURES = [
 
 # --------------------------------------------------------- sampling density
 #
-# The r = 10 arena's grid came out at 0.09372 m -- 30,162 positions over the
-# 264.8 m^2 its obstacles left free, 113.9 positions per m^2. These arenas
-# use THE SAME SPACING, so the floor is covered at the same density and a
-# per-area statistic from here sits directly beside one from there.
+# Spacing is held at 0.09372 m -- 113.9 positions per m^2 -- which is the
+# density every arena in this project is collected at. Holding density
+# rather than count is what makes a per-area statistic comparable between
+# two arenas of different size; a raw field COUNT never was.
 #
-# THE COUNT STILL RISES, because the floor did. At r = 15 the obstacles
-# leave 651-670 m^2 free against the r = 10 arena's 264.8, so an equal
-# density is ~74,000-76,000 positions, about 2.53x as many. There is no
-# setting that holds both density and count across arenas of different
-# size; one of them has to move, and the choice is which comparison stays
-# clean.
+# At this radius that comes to roughly 33,000 positions over the floor the
+# obstacles leave free.
 #
-# Density is the one that was chosen. Every arena under `vpce/` and the
-# r = 10 arena here carry ~30,100 positions REGARDLESS of area,
-# deliberately, so that field count could not scale with area whether or
-# not the model did anything (see collect_data.py). That convention still
-# does not hold here -- it cannot, at a fixed density -- so a raw field
-# COUNT from these arenas is not comparable with one from those. A field
-# count per square metre is.
-#
-# This was briefly 1.5x the r = 10 density (spacing 0.0765 m, ~114,000
-# positions). It was reverted on 2026-12-02: 1.5x density over 2.53x the
-# floor is 3.8x the rows, which put the collection at 8.8 GB an arena and
-# the agglomeration's N x N working set at 129 GB, past what a 128 GB node
-# can hold. Equal density is 5.9 GB and 66 GB. If a denser grid is ever
-# wanted, raise DENSITY_X and re-read those two numbers first -- both go
-# as N^2 in the fit.
+# Raising DENSITY_X is not free downstream and the cost is not linear. The
+# collection grows as N, but the agglomeration's working set grows as N^2:
+# it builds an N x N feature-distance matrix and a condensed copy of it, so
+# doubling the density quadruples the memory the fit needs. Read
+# slurm/fit_place_fields.sh's memory note before changing this.
 REF_SPACING = 0.09372
 DENSITY_X   = 1.0
 SPACING     = REF_SPACING / np.sqrt(DENSITY_X)
@@ -330,10 +301,10 @@ def landmark_angles(n):
     The robot captures at headings 0, 45 ... 315 with a 45-degree camera, so
     the views partition the circle at 22.5 + 45k. Ten panels at 36-degree
     spacing cannot all sit mid-view the way eight can: four of them land 4.5
-    degrees from a seam. At r = 15 a 0.75 m panel seen from the far side
-    subtends 2.9 degrees, so 1.43 either side of centre and the margin to a
-    seam is 3.07 degrees -- tighter than the 22.5 eight panels would enjoy,
-    but wider than the same ten panels had at r = 10.
+    degrees from a seam. At r = 10 a 0.75 m panel seen from the far side
+    subtends 4.3 degrees, so 2.15 either side of centre and the margin to a
+    seam is 2.35 degrees -- tighter than the 22.5 eight panels would enjoy,
+    and a panel is wholly inside one view only because it is small.
     """
     return (np.pi / 2.0) + np.arange(n) * (2.0 * np.pi / n)
 
@@ -511,7 +482,7 @@ def write_xml(segs, start_xy, path, textures, varied):
         f'<!-- Circular arena, radius {RADIUS:g} m, area {np.pi*RADIUS**2:.2f} m^2, '
         f'with {N_LANDMARKS} landmarks of {PANEL} m\n'
         f'     and {N_OBSTACLES} internal obstacles: {which}.\n\n'
-        f'     Generated by make_rl_env_r15.py at seed {SEED}, together with\n'
+        f'     Generated by make_rl_env_open.py at seed {SEED}, together with\n'
         f'     its sibling arena, which carries THE SAME GEOMETRY under the\n'
         f'     other texture scheme. DO NOT EDIT BY HAND: the layout was\n'
         f'     accepted only after a flood fill proved the goal reachable\n'
@@ -610,8 +581,8 @@ def write_positions(segs, path):
     """Collection grid at SPACING over the free floor.
 
     Unlike make_rl_env.py this solves for a SPACING, not for a count: the
-    spec is 1.5x the r = 10 arena's samples per square metre, and the count
-    is whatever that comes to over this arena's free area.
+    spec is a fixed samples per square metre, and the count is whatever
+    that comes to over this arena's free area.
     """
     usable = RADIUS - MARGIN
     probe = np.linspace(-usable, usable, 901)
@@ -696,8 +667,9 @@ def _draw_arena(ax, segs, start_xy, varied, faint=False):
                 [y - PANEL / 2 * ty, y + PANEL / 2 * ty],
                 lw=6, color=COLORS[k], solid_capstyle='butt',
                 alpha=alpha, zorder=5)
-        ax.text(16.0 * np.cos(a), 16.0 * np.sin(a), str(k), fontsize=8,
-                ha='center', va='center', color='0.4', alpha=alpha)
+        ax.text((RADIUS + 1.0) * np.cos(a), (RADIUS + 1.0) * np.sin(a),
+                str(k), fontsize=8, ha='center', va='center',
+                color='0.4', alpha=alpha)
 
     ax.add_patch(Circle(GOAL, GOAL_R, fill=False, lw=1.0, ls='--',
                         color='crimson', alpha=alpha, zorder=6))
@@ -709,10 +681,12 @@ def _draw_arena(ax, segs, start_xy, varied, faint=False):
                     color='darkgreen', alpha=alpha)
 
     ax.set_aspect('equal')
-    ax.set_xlim(-RADIUS - 2.0, RADIUS + 2.0)
-    ax.set_ylim(-RADIUS - 2.0, RADIUS + 2.0)
-    ax.set_xticks(range(-15, 16, 5))
-    ax.set_yticks(range(-15, 16, 5))
+    ax.set_xlim(-RADIUS - 1.8, RADIUS + 1.8)
+    ax.set_ylim(-RADIUS - 1.8, RADIUS + 1.8)
+    # Ticks follow the radius rather than being written for one arena size.
+    tick = int(RADIUS)
+    ax.set_xticks(range(-tick, tick + 1, 5))
+    ax.set_yticks(range(-tick, tick + 1, 5))
     ax.set_xlabel('x (m)')
 
 
@@ -773,10 +747,10 @@ def build(v):
     apply_variant(v)
     start_xy = starts()
     # A fresh stream per variant, seeded the same way. Sharing one stream
-    # across variants would make the o20 layout depend on how many
-    # candidates the o10 sampler happened to reject, so adding a variant,
-    # or reordering the table, would silently change an arena that already
-    # has a dataset behind it.
+    # across variants would make one layout depend on how many candidates
+    # another sampler happened to reject, so adding a variant, or reordering
+    # the table, would silently change an arena that already has a dataset
+    # behind it.
     rng = np.random.default_rng(SEED)
     for attempt in range(1, 501):
         segs = sample_obstacles(rng, start_xy)

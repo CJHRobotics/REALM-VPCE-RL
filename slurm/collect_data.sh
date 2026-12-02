@@ -166,51 +166,34 @@
 # The --gres type is the guard; there is no renderer check, after one
 # 12-minute arena silently become a ten-hour one.
 #
-# MEMORY: 64G, RAISED FROM 32G FOR THE r = 15 ARENAS.
+# MEMORY: 64G, and it is now generous rather than tight.
 #
 # PovDataset holds the whole dataset in RAM -- add_observation appends each
 # field to a plain Python list -- and save_dataset then calls np.array() on
 # each list while the list is still alive, so the peak is everything held
 # live PLUS a contiguous copy of the widest field.
 #
-# 7,364 float32 per heading row, 8 headings per position:
+# At 4,292 float32 per heading row (HOG 3,780 + colour histogram 512; the
+# spatial block was dropped on 2026-12-02) and 8 headings per position:
 #
-#   arena                 positions      rows     live     peak
-#   circ_lm8_* / corr_*      30,100   241,000   6.6 GB    10 GB
-#   circ_lm10_r10_o20        30,162   241,296   6.6 GB    10 GB
-#   circ_lm10_r15_o10        76,309   610,472  18.5 GB    28 GB
-#   circ_lm10_r15_o10_tex    76,309   610,472  18.5 GB    28 GB
-#   circ_lm10_r15_o20        74,121   592,968  18.0 GB    27 GB
-#   circ_lm10_r15_o20_tex    74,121   592,968  18.0 GB    27 GB
+#   arena                 positions      rows     live     peak   dataset
+#   circ_lm8_* / corr_*      30,100   241,000   3.9 GB   7.3 GB    2.0 GB
+#   circ_lm10_r10_o10        32,732   261,856   4.2 GB   7.9 GB    2.1 GB
+#   circ_lm10_r10_o10_tex    32,732   261,856   4.2 GB   7.9 GB    2.1 GB
 #
-# The r = 15 arenas are collected at the SAME samples per square metre as
-# the r = 10 arena, over 2.5x the floor, so they are ~2.5x the rows. 64G
-# leaves room for Webots, Xvfb and the image batch on top; 32G would not.
-# The o20 arenas are slightly smaller than the o10 ones for the obvious
-# reason: ten more obstacles take ten more keep-outs of floor out of the
-# grid.
+# 64G leaves ample room for Webots, Xvfb and the image batch on top. It is
+# kept rather than trimmed because memory is not a placement constraint
+# here: every GPU node on `general` offers at least 125 GiB, so 64G excludes
+# nothing and asking for less buys no queue time.
 #
-# These were briefly collected at 1.5x that density -- 114,493 positions,
-# 42 GB peak here and 123 GB in the agglomeration, which no 128 GB node
-# could hold. See the note at DENSITY_X in make_rl_env_r15.py before
-# raising it again: the fit's working set goes as N^2, so a grid this job
-# can afford is not necessarily one the fit can.
-# It must stay well under 128G: that is the physical RAM of the 1080 Ti
-# nodes, SLURM offers slightly less than physical, and a request at or above
-# it can never be satisfied -- see the node table in slurm/README.md.
+# WALLTIME at 32,732 positions, from the per-position figures above:
 #
-# WALLTIME at 76,309 positions (the largest of the four), from the
-# per-position figures above:
+#   32-core node, GPU           0.2 h   <- the normal path
+#   64-core node, llvmpipe      2.6 h
+#   32-core node, llvmpipe     10.5 h
 #
-#   32-core node, GPU           0.5 h   <- the normal path
-#   64-core node, llvmpipe      6.1 h
-#   32-core node, llvmpipe     24.5 h   <- EXCEEDS the 24 h wall
-#
-# Software rendering used to fit an arena in 9.7 h and no longer does. If
-# preflight() reports llvmpipe on a 32-core node, kill the job rather than
-# letting it time out: resumability is per arena, not within one --
-# collect_data writes the .h5 only at the end -- so a timeout loses that
-# arena's whole run.
+# Resumability is per arena, not within one -- collect_data writes the .h5
+# only at the end -- so a timeout loses that arena's whole run.
 # --------------------------------------------------------------------------
 
 set -euo pipefail
@@ -253,7 +236,7 @@ shift || true
 # train_rl.sh already do. That is how a flag gets tested on the real job
 # rather than argued about:
 #
-#   sbatch slurm/collect_data.sh circ_lm10_r10_o20 --no-rendering
+#   sbatch slurm/collect_data.sh circ_lm10_r10_o10 --no-rendering
 #
 # --no-rendering skips Webots' own 3D view, which is a separate render from
 # the camera's and 26x its pixel count at the default Xvfb screen. It does

@@ -8,7 +8,7 @@ for an arena from the other.
 
 Keeping them apart does not require the caller to say which one it means.
 Arena NAMES are unique across the directories -- `circ_lm8_r10` and
-`circ_lm10_r10_o20` are different arenas and would be whatever directory they
+`circ_lm10_r10_o10` are different arenas and would be whatever directory they
 sat in -- so the name alone identifies the file, and every entry point that
 takes an arena name can simply look for it. That removes an environment
 variable from every collect, fit and train command, and with it the failure
@@ -19,7 +19,7 @@ and it is reported rather than guessed: whichever one got picked, half the
 time it would be the wrong dataset, and nothing downstream could tell.
 
     from realm_tools.simulation_lib.arena_paths import arena_xml
-    xml = arena_xml('circ_lm10_r10_o20')
+    xml = arena_xml('circ_lm10_r10_o10')
 """
 
 import os

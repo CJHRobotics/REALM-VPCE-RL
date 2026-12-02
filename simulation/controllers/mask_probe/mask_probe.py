@@ -42,7 +42,7 @@ which for a multifield cell is the centroid of its parts and may sit where
 the cell has no field at all. The `multifield` column is carried through so
 those rows can be excluded from anything that treats a centroid as a place.
 
-    REALM_MAZE        arena                       (circ_lm10_r10_o20)
+    REALM_MAZE        arena                       (circ_lm10_r10_o10)
     REALM_RUN_TAG     run to load                 (<maze>_ppo_s0)
     REALM_ALGO        PPO or DQN                  (PPO)
     REALM_ENSEMBLE    place fields                (from the run's config)
@@ -80,7 +80,7 @@ from realm_tools.rl_lib.mask_saliency import minimal_cells
 from realm_tools.simulation_lib.arena_paths import arena_xml
 from realm_tools.simulation_lib.webots_exit import quit_on_crash
 
-MAZE = os.environ.get('REALM_MAZE', 'circ_lm10_r10_o20')
+MAZE = os.environ.get('REALM_MAZE', 'circ_lm10_r10_o10')
 ALGO = os.environ.get('REALM_ALGO', 'PPO').upper()
 TAG = os.environ.get('REALM_RUN_TAG', f'{MAZE}_{ALGO.lower()}_s0')
 RUN_DIR = f'data/vpce/rl_runs/{TAG}'

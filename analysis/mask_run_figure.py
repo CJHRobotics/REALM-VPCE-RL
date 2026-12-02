@@ -26,7 +26,7 @@ where the other three took 13 to 26. An aggregate over states is therefore
 mostly an aggregate over one episode that went badly, so A and B colour by
 start and say the counts out loud rather than averaging them away.
 
-    python analysis/mask_run_figure.py --run circ_lm10_r10_o20_ppo_s0_gaivi
+    python analysis/mask_run_figure.py --run circ_lm10_r10_o10_ppo_s0_gaivi
 """
 
 import argparse

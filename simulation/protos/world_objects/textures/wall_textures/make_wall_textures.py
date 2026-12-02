@@ -438,12 +438,11 @@ def charcoal_bar():
     return img
 
 
-# The first nine go with caution_tape.jpg to texture the ten obstacles of
-# circ_lm10_r15_o10_tex; all nineteen go with it to texture the twenty of
-# circ_lm10_r15_o20_tex. ORDER IS LOAD-BEARING -- make_rl_env_r15.py walks
-# this list to assign a texture per obstacle, so inserting into the middle
-# repaints every obstacle after the insertion point in an arena that may
-# already have a dataset behind it. Append.
+# caution_tape.jpg plus these nineteen gives twenty, one per obstacle for an
+# arena of up to that many. ORDER IS LOAD-BEARING -- make_rl_env_open.py
+# walks this list to assign a texture per obstacle, so inserting into the
+# middle repaints every obstacle after the insertion point in an arena that
+# may already have a dataset behind it. Append.
 TEXTURES = [
     ('brick_red',           brick_red,           'red 5 deg',    'running bond'),
     ('orange_chevron',      orange_chevron,      'orange 28',    'chevron'),
@@ -633,8 +632,8 @@ def main():
         print(f'  {name:<22s} {hue:<14s} {pattern:<18s} -> '
               f'{os.path.relpath(path, os.getcwd())}')
     print(f'\n{len(TEXTURES)} written, plus caution_tape.jpg already here '
-          f'= {len(TEXTURES) + 1}: the first ten texture '
-          f'circ_lm10_r15_o10_tex, all twenty the o20 pair.')
+          f'= {len(TEXTURES) + 1}, one per obstacle for an arena of up '
+          f'to that many.')
     separation()
     out = sheet(os.path.join(HERE, 'wall_textures_sheet.png'))
     print(f'  contact sheet -> {os.path.relpath(out, os.getcwd())}')

@@ -16,7 +16,7 @@ activation, the selected cells would cluster at the left edge of that curve.
 Where they actually fall is a property of the policy, not of the encoder,
 and it is visible before any statistics are done.
 
-    python analysis/mask_figure.py --run circ_lm10_r10_o20_ppo_s0
+    python analysis/mask_figure.py --run circ_lm10_r10_o10_ppo_s0
     python analysis/mask_figure.py --run <tag> --start 0 --step 11
 """
 

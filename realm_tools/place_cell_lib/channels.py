@@ -52,13 +52,21 @@ VISUAL_KEYS = ('hog', 'color_hist', 'spatial')
 
 # Channel groupings run by the experiment. Each entry names the blocks
 # that get concatenated for that configuration.
+# 'visual' and 'all' lost the `spatial` block on 2026-12-02, when
+# collect_data stopped writing it. VISUAL_KEYS above still names it, and
+# load_channel_blocks only takes the keys a file actually has, so a dataset
+# collected before that date still loads its spatial block and is still
+# reachable through the 'spatial' set. What changed is what 'visual' MEANS:
+# two blocks now, three before. A library built under one is not comparable
+# with one built under the other, and the .h5 records `channels` so a bank
+# always says which it was.
 CHANNEL_SETS = {
     'hog'    : ('hog',),
     'color'  : ('color_hist',),
-    'spatial': ('spatial',),
+    'spatial': ('spatial',),          # legacy datasets only
     'lidar'  : ('lidar',),
-    'visual' : ('hog', 'color_hist', 'spatial'),
-    'all'    : ('hog', 'color_hist', 'spatial', 'lidar'),
+    'visual' : ('hog', 'color_hist'),
+    'all'    : ('hog', 'color_hist', 'lidar'),
 }
 
 

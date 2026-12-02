@@ -25,7 +25,7 @@ That is a fine thing to show in a video and a bad thing to measure. Set
 REALM_DRIVE=0 to teleport exactly as training did; use that for anything
 that produces a number.
 
-    REALM_MAZE        arena                        (circ_lm10_r10_o20)
+    REALM_MAZE        arena                        (circ_lm10_r10_o10)
     REALM_RUN_TAG     which run to load            (<maze>_ppo_s0)
     REALM_ALGO        PPO or DQN                   (PPO)
     REALM_ENSEMBLE    place-field .h5              (from the run's config)
@@ -38,7 +38,7 @@ that produces a number.
 
 Run it from a terminal so the environment reaches Webots:
 
-    REALM_MAZE=circ_lm10_r10_o20 webots simulation/worlds/eval_agent.wbt
+    REALM_MAZE=circ_lm10_r10_o10 webots simulation/worlds/eval_agent.wbt
 
 In the GUI, use Real-Time rather than Fast, or there will be nothing to
 watch. runtime.ini comes from setup/add_runtime_ini.py, same as every other
@@ -70,7 +70,7 @@ from realm_tools.rl_lib import VpceObserver, WebotsEnv, RewardConfig
 from realm_tools.simulation_lib.arena_paths import arena_xml
 from realm_tools.simulation_lib.webots_exit import quit_on_crash
 
-MAZE = os.environ.get('REALM_MAZE', 'circ_lm10_r10_o20')
+MAZE = os.environ.get('REALM_MAZE', 'circ_lm10_r10_o10')
 ALGO = os.environ.get('REALM_ALGO', 'PPO').upper()
 TAG = os.environ.get('REALM_RUN_TAG', f'{MAZE}_{ALGO.lower()}_s0')
 RUN_DIR = f'data/vpce/rl_runs/{TAG}'
