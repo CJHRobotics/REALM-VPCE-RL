@@ -22,30 +22,53 @@
 #SBATCH --partition=general
 #SBATCH --time=24:00:00
 #SBATCH --nodes=1
-#SBATCH --cpus-per-task=32
+#SBATCH --cpus-per-task=16
 #SBATCH --mem=64G
 #SBATCH --gres=gpu:1080Ti:1
-#SBATCH --exclude=GPU9,GPU22
 #
-# THE EXCLUSION IS BROKEN NODES, NOT CARD CAPABILITY -- a different thing
-# from the --exclude=GPU1,GPU2,GPU45,... list that --gres=gpu:1080Ti:1
-# replaced, and it is meant to be temporary.
+# NO --exclude, AND 16 CPUS NOT 32. Both were changed on 2026-12-01 for the
+# same reason: between them they had narrowed this job to a single node.
 #
-# GPU9 and GPU22 cannot resolve this account. singularity calls getpwuid()
-# and stops with "unknown userid 2281533" before loading anything, so no
-# container runs there at all. Measured 2026-11-30: every section of
-# gl_probe.sh failed on both (jobs 650497, 650498), while GPU3, GPU4, GPU6
-# and GPU8 ran the same .sif from the same NFS path and reported the card as
-# their renderer. Two of six nodes means a third of submissions thrown away.
+# Measured that day with `sinfo -p general -N -o "%N %G %C %m %t"`, the five
+# 32-core 1080 Ti nodes stood at: GPU3 and GPU6 fully allocated, GPU4 at
+# 16/32, GPU8 and GPU9 idle. Asking for 32 CPUs means a node must have ALL
+# of them free, and --exclusive (which the --submit path adds) means it must
+# be empty outright. That left GPU8 and GPU9 -- and the exclusion removed
+# GPU9. One node. Two submissions meant to run in parallel queued behind
+# each other on it.
 #
-# REMOVE THIS once the admins fix SSSD there. To test whether they have:
+# THE EXCLUSION, for the record, was not about card capability. GPU9 and
+# GPU22 could not resolve this account: singularity calls getpwuid() and
+# stops with "unknown userid 2281533" before loading anything. Measured
+# 2026-11-30, every section of gl_probe.sh failed on both (jobs 650497,
+# 650498) while GPU3, GPU4, GPU6 and GPU8 ran the same .sif from the same
+# NFS path.
+#
+# It is gone because the guard behind it is better than it was. check_account()
+# in slurm/_webots_env.sh is the FIRST thing preflight() runs, and it runs on
+# the HOST before singularity is invoked: a job landing on a node that still
+# cannot resolve the account exits in seconds naming that node, costing a
+# resubmit rather than a walltime. Excluding on top of that trades queue
+# breadth for nothing. GPU22 is worth having back on its own -- 40 cores,
+# 8 cards and 1 TB of RAM, the largest of them by a wide margin.
+#
+# If "unknown userid" starts appearing again, the fix is upstream: tell the
+# admins, because it breaks every container job on that machine and not just
+# this one. To check one node by hand:
 #
 #     srun --nodelist=GPU9 --gres=gpu:1080Ti:1 --time=00:02:00 \
 #          getent passwd "$(id -u)"
 #
-# Output means fixed; empty means still broken. check_account() in
-# slurm/_webots_env.sh reports the same thing from inside a job, so a stale
-# exclusion here costs queue breadth and never correctness.
+# Output means it resolves; empty means it does not.
+#
+# 16 COSTS NOTHING HERE. --cpus-per-task is a scheduling filter; it is not
+# what the job gets to use. Under --exclusive the whole node is allocated
+# whatever this says, and LP_NUM_THREADS is now derived from
+# SLURM_CPUS_ON_NODE -- the CPUs actually allocated -- rather than from this
+# number, so lowering it widens where the job lands without taking a thread
+# away from the renderer. Without --exclusive it does mean 16 CPUs, which is
+# the honest ask: on the GPU path the cores feed feature extraction, not
+# rendering.
 #SBATCH --output=slurm/logs/%x-%j.out
 #SBATCH --error=slurm/logs/%x-%j.err
 #SBATCH --mail-type=END,FAIL
@@ -269,9 +292,9 @@ write_runtime_ini
 # not the camera, is the bulk of every step under llvmpipe. Shrinking the
 # virtual screen costs nothing and is one of two ways to find out; passing
 # --no-rendering to Webots is the other.
-export LP_NUM_THREADS="${LP_NUM_THREADS:-${SLURM_CPUS_PER_TASK:-8}}"
+export LP_NUM_THREADS="${LP_NUM_THREADS:-${SLURM_CPUS_ON_NODE:-${SLURM_CPUS_PER_TASK:-8}}}"
 export PYTHONUNBUFFERED=1
-echo "llvmpipe threads: $LP_NUM_THREADS (of ${SLURM_CPUS_PER_TASK:-?} allocated CPUs)"
+echo "llvmpipe threads: $LP_NUM_THREADS (of ${SLURM_CPUS_ON_NODE:-?} CPUs allocated on this node)"
 [[ -n "$MAZES" ]] && export REALM_MAZES="$MAZES"
 
 # Webots does not exit when a controller dies -- it keeps the simulation
