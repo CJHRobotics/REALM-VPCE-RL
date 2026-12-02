@@ -667,27 +667,36 @@ Two consequences:
   instead of leaving singularity's `unknown userid` to be interpreted. It
   asks `getent passwd $(id -u)`, which is the same name service
   `getpwuid()` uses, so it predicts the failure exactly.
-- **The four Webots job scripts no longer exclude GPU9 and GPU22** (removed
-  2026-12-01). They did, because those two could not resolve this account.
-  The exclusion was dropped because it cost more than it bought: of the five
-  32-core 1080 Ti nodes, only two are idle at any moment, and with
-  `--exclusive` a job needs an idle one, so excluding GPU9 regularly left
-  GPU8 as the *only* node a Webots job could land on. GPU22 is the largest
-  of the group besides — 40 cores, 8 cards, 1 TB.
+- **The four Webots job scripts carry `--exclude=GPU9,GPU22`,** because
+  those two cannot resolve this account. That is *broken nodes*, a different
+  thing from the card-capability list `--gres=gpu:1080Ti:1` replaced, and it
+  is meant to be temporary.
 
-  Nothing is lost by letting a job try, which is the point of
-  `check_account()`: it runs on the host before singularity, so a job on a
-  node that still cannot resolve the account exits in seconds naming that
-  node and costs a resubmit rather than a walltime. To check one by hand:
+  **It was removed on 2026-12-01 and restored the same day.** Worth knowing
+  before removing it again, because the argument for removing it is sound
+  and still wrong. The argument is that `check_account()` covers these nodes
+  better than an exclusion does — it runs on the host before singularity and
+  exits in seconds naming the node, so a bad node costs a resubmit, not a
+  walltime. What that misses is which node the scheduler picks: these nodes
+  are broken rather than busy, so they sit **idle**, and idle is what SLURM
+  reaches for first. Two collections submitted to run in parallel put one on
+  GPU8 and one on GPU9, where it died (job 652391). A cheap failure that
+  happens on every submission is just a broken node kept in the pool.
+
+  To test whether the account resolves yet:
 
   ```bash
   srun --nodelist=GPU9 --gres=gpu:1080Ti:1 --time=00:02:00 getent passwd "$(id -u)"
   ```
 
-  Output means it resolves. `container/pull.sh` keeps an exclusion of its
-  own, for a different reason: its `--gres` exists to keep the pull off
-  storage and infrastructure nodes where this account does not exist at all
-  (job 650246), not to select a card.
+  Output means fixed. It is SSSD on the node: `/home` mounts and reads fine
+  there by uid, so storage is up and only the name service is down, and it
+  breaks every container job on that machine rather than only these.
+
+  `container/pull.sh` keeps an exclusion of its own for a different reason:
+  its `--gres` exists to keep the pull off storage and infrastructure nodes
+  where this account does not exist at all (job 650246), not to select a
+  card.
 
 And the check that produced the earlier `SKIPPED` rows was wrong too: it read
 any non-zero exit from `singularity exec ... test -x` as "the binary is
