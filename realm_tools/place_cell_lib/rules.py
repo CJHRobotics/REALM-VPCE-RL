@@ -262,10 +262,33 @@ DEFAULT_CFG = dict(
 
     # --- Rules 8 / 9 ------------------------------------------------------
     # Both expressed as a fraction of environment area. The floor is
-    # Harland 2021's smallest field (0.023 m^2 in an 18.6 m^2 arena); the
-    # ceiling is the largest reported field (Harland 19%, Eliav 16%).
+    # Harland 2021's smallest field (0.023 m^2 in an 18.6 m^2 arena).
+    #
+    # THE CEILING IS NO LONGER THE LITERATURE'S, and that is the point of it.
+    # It was 0.20, picked to sit just above the largest field either paper
+    # reports (Harland 19%, Eliav 16%), so Rule 9 rejected only fields bigger
+    # than anything measured in an animal -- a sanity bound, not a filter
+    # that did much work.
+    #
+    # At 0.10 it rejects fields that both papers report as real. That makes
+    # it OUR pruning choice rather than a biological one, and it has to be
+    # described that way wherever the number appears: a 10% ceiling is a
+    # modelling decision about how large a "place" is allowed to be in these
+    # arenas, and Harland and Eliav do not support it.
+    #
+    # Changed 2026-12-02 from 0.20. Libraries built before that date are not
+    # comparable with ones built after, on field count or on size
+    # distribution: the statistic Rule 9 shapes most directly is the upper
+    # tail of field size, which is exactly what the arena-size comparison
+    # measures. Rebuild rather than mix, and say which ceiling a figure was
+    # made under.
+    #
+    # --scale-m overrides this per run (fit_place_fields.py computes a
+    # RULE9_AREA_FRAC from the requested radius), so a comparison against the
+    # old ceiling needs no edit here: --scale-m with the matching upper
+    # radius reproduces it.
     RULE8_AREA_FRAC  = 0.023 / 18.6,
-    RULE9_AREA_FRAC  = 0.20,
+    RULE9_AREA_FRAC  = 0.10,
 
     # --- Rule 11 ----------------------------------------------------------
     # Two fields in the same scale band must have their centres at least
