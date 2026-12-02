@@ -78,6 +78,41 @@ check_card() {
     return 0
 }
 
+# THE RENDERER, DEFAULTED IN ONE PLACE. Nine sites across five scripts each
+# wrote "${REALM_RENDER}", which spelled the default out nine times
+# and pinned it in none -- the same shape of problem resolve_sif() below was
+# written to fix for the image. Everything now reads $REALM_RENDER and this
+# line is the only thing that decides what it is when the caller says
+# nothing.
+#
+# DEFAULT CHANGED 2026-12-02: software -> vgl.
+#
+# What that buys: vgl renders on the card through EGL at roughly 22 ms per
+# collected position against llvmpipe's 1154 ms on a 32-core node, so a
+# collection is under an hour rather than over a day, and the walltime stops
+# being the binding constraint.
+#
+# WHAT IT COSTS, AND IT IS NOT SMALL. A dataset collected under one renderer
+# is not comparable with one collected under another: the renderer decides
+# the pixels, the pixels decide the descriptors, and the descriptors decide
+# the place fields. Every dataset in this repo before today was software.
+# Mixing a vgl arena with a software one in the same comparison is a
+# confound, not a convenience. The switch is deliberate and lands with a
+# re-collection of all four r = 15 arenas, which is the only honest moment
+# to make it.
+#
+# THERE IS STILL NO RENDERER CHECK. Nothing verifies after the fact that the
+# card was actually used -- a silent fall back to software produces a dataset
+# of exactly the right shape, 25x slower, and nothing downstream notices. The
+# job log prints the renderer it asked for on its "Render :" line, and
+# render_check.sh is the way to confirm the frames are real before committing
+# a long run to it.
+#
+# REALM_RENDER=software restores the old behaviour for a comparison run.
+REALM_RENDER="${REALM_RENDER:-vgl}"
+export REALM_RENDER
+
+
 # Which .sif to run, named in one place. Four job scripts each defaulted to
 # "$REPO_DIR/webots_r2025a.sif", so the image this repo runs on was named in
 # four files and pinned in none.
@@ -257,7 +292,7 @@ preflight() {
     # That was the old check and it would have failed on a correctly built
     # image too, because /opt/VirtualGL/bin is not on PATH -- see
     # vglrun_path() above.
-    if [[ "${REALM_RENDER:-software}" == "vgl" ]]; then
+    if [[ "${REALM_RENDER}" == "vgl" ]]; then
         local vgl_bin
         vgl_bin="$(vglrun_path)"
         if "$SINGULARITY" exec "$SIF" test -x "$vgl_bin"; then
@@ -394,17 +429,18 @@ write_runtime_ini() {
 #
 # --- which renderer the job asks for -------------------------------------
 #
-#   REALM_RENDER=software   (default) Mesa llvmpipe inside the image. No GPU
-#                           is bound FOR RENDERING. This is what every dataset
-#                           in this repo was collected with, and it starts
-#                           every time.
+#   REALM_RENDER=software   Mesa llvmpipe inside the image. No GPU is bound
+#                           FOR RENDERING. Every dataset in this repo before
+#                           2026-12-02 was collected with it, and it starts
+#                           every time. It was the default until that date.
 #
 #   REALM_RENDER=gpu        --nv and the GL overrides, no vglrun. What the
 #                           run of 2026-11-24 used. Dies on a node whose
 #                           Xvfb cannot serve NVIDIA GLX; costs a second to
 #                           find out, and needs no new image.
 #
-#   REALM_RENDER=vgl        VirtualGL with the EGL back end, on the GPU.
+#   REALM_RENDER=vgl        (default) VirtualGL with the EGL back end, on
+#                           the GPU.
 #                           Binds --nv, overrides the image's software-GL
 #                           pins, and wraps Webots in `vglrun -d egl0`.
 #                           NEEDS AN IMAGE BUILT SINCE e9c03ea: vglrun is not
@@ -430,7 +466,7 @@ render_mode() {
     # card too but reaches it through EGL, and the difference decides whether
     # __GLX_VENDOR_LIBRARY_NAME is set -- see gpu_args().
     RENDER_GLX=0
-    case "${REALM_RENDER:-software}" in
+    case "${REALM_RENDER}" in
         software)
             RENDER_GPU=0
             ;;
@@ -477,7 +513,7 @@ render_mode() {
 
     gpu_args || return 1
 
-    if [[ "${REALM_RENDER:-software}" == "vgl" ]]; then
+    if [[ "${REALM_RENDER}" == "vgl" ]]; then
         # GLVND finds its EGL vendors through JSON files in /usr/share,
         # which --nv does not bind -- it handles libraries, not this.
         # Without the host's 10_nvidia.json, libEGL enumerates no NVIDIA

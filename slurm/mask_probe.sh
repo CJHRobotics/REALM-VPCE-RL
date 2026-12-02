@@ -23,7 +23,7 @@
 #SBATCH --partition=general
 #SBATCH --time=04:00:00
 #SBATCH --nodes=1
-#SBATCH --cpus-per-task=16
+#SBATCH --cpus-per-task=8
 #
 # 32, up from 16, to match collection -- which is the job on this cluster
 # that renders reliably. Software rendering is the entire cost of a step and
@@ -110,14 +110,27 @@
 # only means sssd is installed there, not that it is used. Neither tells you
 # anything; the nsswitch line tells you everything.
 #
-# 16 CPUS, NOT 32, IS THE PART THAT HELPED AND IT STAYS. --cpus-per-task is
-# a scheduling filter, not an allocation: under --exclusive the job gets the
-# whole node whatever this says. At 32 -- exactly these nodes' core count --
-# it also demanded every CPU be free, which no partly-used node can offer.
-# At 16 the jobs that do not ask for --exclusive can take GPU4's idle half.
-# LP_NUM_THREADS now reads SLURM_CPUS_ON_NODE, the CPUs actually allocated,
-# so lowering the filter costs the renderer no threads. On the GPU path the
-# cores feed feature extraction rather than rendering in any case.
+# 8 CPUS. --cpus-per-task is a SCHEDULING FILTER, not an allocation: under
+# --exclusive the job gets the whole node whatever this number says, and
+# LP_NUM_THREADS reads SLURM_CPUS_ON_NODE -- the CPUs actually allocated --
+# so lowering the filter takes no thread away from anything.
+#
+# What it does take away is nodes that cannot spare that many cores right
+# now. Measured against one `sinfo -p general` snapshot, 2026-12-02:
+#
+#     32 cores   4 of 14 nodes had enough idle   (= these nodes' full size)
+#     16 cores  10 of 14
+#      8 cores  12 of 14
+#
+# 32 was the worst possible number: exactly the 1080 Ti nodes' core count,
+# so it demanded a completely empty node before --exclusive even asked for
+# one. 8 picks up GPU44 and GPU45, which were sitting with 10 and 15 cores
+# free and could take an 8-core job and not a 16-core one.
+#
+# On the vgl path the cores feed feature extraction, not rendering, so
+# halving them slows the extraction and leaves the render untouched. That
+# is the intended trade: a slower job that starts today beats a faster one
+# that starts on Friday.
 #SBATCH --output=slurm/logs/%x-%j.out
 #SBATCH --error=slurm/logs/%x-%j.err
 #SBATCH --mail-type=END,FAIL
@@ -195,7 +208,7 @@ echo "Mask    : l1=${REALM_MASK_L1:-3e-3} steps=${REALM_MASK_STEPS:-300} ref=${R
 echo "Motion  : drive=${REALM_DRIVE:-0}  (0 = teleport, as trained)"
 # Provenance: a dataset collected under one renderer is not comparable
 # with one collected under the other, and the log is the only record.
-echo "Render  : ${REALM_RENDER:-software}${VGL[0]:+   (${VGL[*]})}"
+echo "Render  : ${REALM_RENDER}${VGL[0]:+   (${VGL[*]})}"
 # What the policy network runs on, which is a SEPARATE question from what
 # draws -- see gpu_args() in _webots_env.sh. "driver" says whether --nv was
 # passed at all, because torch seeing no card while REALM_DEVICE=cuda is the

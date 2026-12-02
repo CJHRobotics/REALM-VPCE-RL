@@ -874,10 +874,20 @@ said all of the following was outstanding:
   one node under `--exclusive`, identical but for `REALM_DEVICE`. Until it is
   run, training stays on `cpu` and `train_rl.sh` warns if asked otherwise.
   See "It was not 'no worse'" above.
-- **`REALM_RENDER=vgl` has never produced a frame**, and the survey of
-  2026-11-30 did not change that — it ran against an image with no VirtualGL
-  in it. See "One card" below. Two bugs are fixed and neither is confirmed
-  fixed: nothing has rendered on a GPU here yet.
+- **`REALM_RENDER=vgl` is the default from 2026-12-02, and has still not
+  been confirmed to produce a frame on a card.** Those two facts belong in
+  one sentence. The survey of 2026-11-30 ran against an image with no
+  VirtualGL in it, so it proved nothing either way; the bugs behind it are
+  fixed and neither fix is confirmed. Jobs since have *asked* for vgl and
+  logged it on their `Render :` line, which is not the same as a frame.
+
+  There is no renderer check anywhere in the pipeline. A silent fall back to
+  llvmpipe writes a dataset of exactly the right shape at 25× the cost, and
+  a renderer that returns blank frames writes one whose features are
+  identical everywhere — neither is noticed downstream. **Confirm with
+  `render_check.sh` before committing a long run to the default**: it prints
+  `pixels min/max/mean/std` per frame, and a std near zero is a blank
+  render. That job exists for this and takes minutes.
 - **RL: extern controllers.** `realm_tools/rl_lib/webots_env.py` is
   implemented and runs one env per Webots.
   Build it **extern-controller-first** (`WEBOTS_CONTROLLER_URL` +
