@@ -266,17 +266,43 @@ with open(f'{OUT_DIR}/config.json', 'w') as f:
                    hyperparameters=algo_kwargs(ALGO)), f, indent=2)
 
 
+# A backstop ABOVE the environment's own truncation, not a replacement for
+# it. WebotsEnv.step truncates at MAX_STEPS and that is what decides whether
+# an episode counts as a timeout, so this never fires on a healthy run and
+# the numbers it would change are not numbers anyone reads.
+#
+# It exists because `rollout` is the one loop here whose exit depends
+# entirely on the environment agreeing to end the episode. Inside learn()
+# SB3 owns the loop; here, if `trunc` never comes back True -- the robot
+# ejected from the arena by the physics engine after a bad teleport, a step
+# that fails without raising -- the loop spins with no bound and the job
+# burns its walltime with nothing in the log to say where.
+#
+# The margin is what makes the two cases distinguishable. At exactly
+# MAX_STEPS a cap hit and an ordinary truncation look identical in the
+# output; ten steps higher, reaching the cap can only mean truncation did
+# not fire, and the warning says so in those words.
+ROLLOUT_HARD_CAP = MAX_STEPS + 10
+
+
 def rollout(model, start_index=None):
     """One deterministic episode. Returns (reached, steps)."""
     options = None if start_index is None else {'start_index': start_index}
     obs, _ = env.reset(options=options)
     done = term = False
     steps = 0
-    while not done:
+    while not done and steps < ROLLOUT_HARD_CAP:
         action, _ = model.predict(obs, deterministic=True)
         obs, _r, term, trunc, _info = env.step(int(action))
         steps += 1
         done = term or trunc
+    if not done:
+        print(f'  WARNING: rollout from start {start_index} hit the '
+              f'{ROLLOUT_HARD_CAP}-step hard cap without the environment '
+              f'ending the episode. MAX_STEPS is {MAX_STEPS}, so truncation '
+              f'should have fired at {MAX_STEPS} and did not -- the episode '
+              f'state is wrong, not merely long. Scored as a timeout.',
+              file=sys.stderr, flush=True)
     return bool(term), steps
 
 
@@ -366,13 +392,29 @@ else:
         same way a timeout is charged during training, so the number means
         the same thing in both places.
         """
+        # Logged per rollout, as each one starts and finishes, rather than
+        # only in the block after the loop. A run that dies inside the
+        # check then says which start it was on; with one print at the end,
+        # a death anywhere in here looks the same as a death before it
+        # began, which is exactly the ambiguity job 653466 left behind.
         out = {}
-        for i in range(max(env.unwrapped.n_starts(), 0)):
+        n = max(env.unwrapped.n_starts(), 0)
+        print(f'\n[check] verifying the greedy policy over {n} start(s):',
+              flush=True)
+        for i in range(n):
             if not OPTIMAL.get(i):
+                print(f'    start {i}: no optimum recorded, skipped',
+                      flush=True)
                 continue
+            print(f'    start {i}: rolling out...', flush=True)
+            t_roll = time.time()
             reached, steps = rollout(model, start_index=i)
-            out[i] = (extra_step_ratio(steps if reached else MAX_STEPS,
-                                       OPTIMAL[i]), reached, steps)
+            esr = extra_step_ratio(steps if reached else MAX_STEPS, OPTIMAL[i])
+            out[i] = (esr, reached, steps)
+            print(f'    start {i}: {steps} steps against {OPTIMAL[i]} '
+                  f'optimal  ESR {esr:+.2f}'
+                  + ('' if reached else '   TIMED OUT')
+                  + f'   [{time.time() - t_roll:.1f}s]', flush=True)
         return out
 
     stopper = ExtraStepStopper(OPTIMAL, threshold=ESR_THRESHOLD,
@@ -405,12 +447,12 @@ else:
                                  steps=int(v[2]))
                     for k, v in checked.items()}))
 
-        print(f'\n[check] greedy routes at episode {stopper.episodes}:',
-              flush=True)
-        for i, (esr, reached, steps) in sorted(checked.items()):
-            print(f'    start {i}: {steps} steps against {OPTIMAL[i]} '
-                  f'optimal  ESR {esr:+.2f}'
-                  + ('' if reached else '   TIMED OUT'), flush=True)
+        # The per-start detail is printed live inside greedy_extra_steps,
+        # as each rollout finishes, so this is the summary line only.
+        n_out = sum(1 for v in checked.values() if not v[1])
+        print(f'  checked at episode {stopper.episodes}: worst {worst:+.2f}'
+              + (f', {n_out} start(s) timed out' if n_out else '')
+              + '\n', flush=True)
 
         if worst < ESR_THRESHOLD:
             print(f'\nconverged: worst start {worst:+.2f} extra steps per '
