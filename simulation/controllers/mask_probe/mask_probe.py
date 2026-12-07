@@ -76,6 +76,7 @@ import pandas as pd
 
 from realm_tools.robot_lib.my_robot import MyRobot
 from realm_tools.rl_lib import VpceObserver, WebotsEnv, RewardConfig
+from realm_tools.place_cell_lib.field_bank import per_cell
 from realm_tools.rl_lib.mask_saliency import minimal_cells
 from realm_tools.simulation_lib.arena_paths import arena_xml
 from realm_tools.simulation_lib.webots_exit import quit_on_crash
@@ -128,17 +129,16 @@ if not os.path.exists(BANK):
         '  the entire point of this experiment. It is written beside the',
         '  ensemble by analysis/fit_place_fields.py.')
 
-bank = pd.read_csv(BANK)
-# cell_index is written by the fit and is the row order; checked rather than
-# assumed, because every number in the output hangs off this one join.
-if not (bank['cell_index'].to_numpy() == np.arange(len(bank))).all():
-    die(f'ERROR: {BANK} is not in cell_index order, so the join to the '
-        f'observation vector would be wrong.')
+# One row per LOBE under --rules paper, one per cell under --rules
+# size-only. The raw frame is kept under its own name because anything that
+# DRAWS a cell wants every lobe of it; `per_cell` below collapses it for
+# the per-cell columns this controller writes.
+bank_lobes = pd.read_csv(BANK)
 
 print(f'run      : {TAG} ({ALGO})   arena {MAZE}', flush=True)
 print(f'ensemble : {ENSEMBLE}', flush=True)
-print(f'bank     : {BANK}  ({len(bank)} cells, scales '
-      f'{sorted(bank["scale"].unique())})', flush=True)
+print(f'bank     : {BANK}  ({len(bank_lobes)} rows, scales '
+      f'{sorted(bank_lobes["scale"].unique())})', flush=True)
 print(f'mask     : l1={L1:g} steps={OPT_STEPS} ref={REF} cap={CAP}', flush=True)
 print(f'motion   : {"driving" if DRIVE else "teleporting (as trained)"}',
       flush=True)
@@ -148,9 +148,17 @@ PANO_QUALITY = int(os.environ.get('REALM_PANO_QUALITY', 88))
 PANO_DIR = f'{OUT_DIR}/pano'
 
 observer = VpceObserver(ENSEMBLE, keep_images=SAVE_PANO)
-if observer.n_cells != len(bank):
-    die(f'ERROR: the ensemble has {observer.n_cells} cells and the bank has '
-        f'{len(bank)}. They are not from the same fit.')
+# The join every number in this output hangs off, so it raises rather than
+# returning a frame whose row k is not cell k. That failure is silent
+# otherwise: a positional lookup into a lobe bank returns another cell's
+# geometry, of the right dtype and a plausible magnitude.
+try:
+    bank = per_cell(bank_lobes, n_cells=observer.n_cells)
+except ValueError as exc:
+    die(f'ERROR: {BANK} does not join to the ensemble.', f'  {exc}')
+n_multi = int((bank['n_lobes'] > 1).sum())
+print(f'cells    : {len(bank)} cells from {len(bank_lobes)} bank rows; '
+      f'{n_multi} have more than one lobe', flush=True)
 
 robot.load_environment(arena_xml(MAZE), floor_texture='carpet')
 env = WebotsEnv(robot, observer, max_steps=MAX_STEPS, teleport=not DRIVE,
@@ -261,6 +269,7 @@ for start_index in starts:
                 centroid_y=round(float(row['centroid_y']), 4),
                 dist_to_wall_m=round(float(row['dist_to_wall_m']), 4),
                 multifield=int(row['multifield']),
+                n_lobes=int(row['n_lobes']),
                 cell_to_goal_m=round(float(np.hypot(row['centroid_x'] - GOAL[0],
                                                     row['centroid_y'] - GOAL[1])), 4),
                 cell_to_robot_m=round(float(np.hypot(row['centroid_x'] - x,

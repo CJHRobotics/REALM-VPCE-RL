@@ -45,6 +45,7 @@ import matplotlib                                            # noqa: E402
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt                              # noqa: E402
 
+from realm_tools.place_cell_lib.field_bank import per_cell    # noqa: E402
 from realm_tools.simulation_lib.arena_paths import arena_xml  # noqa: E402
 
 SCALE_COLOURS = ['#08306b', '#2171b5', '#4292c6', '#6baed6', '#9ecae1',
@@ -159,7 +160,10 @@ def main():
         cfg = json.load(f)
     steps = pd.read_csv(f'{probe}/mask_steps.csv')
     cells = pd.read_csv(f'{probe}/mask_cells.csv')
-    bank = pd.read_csv(os.path.join(REPO, cfg['bank']))
+    # One row per cell. The fit writes one row per LOBE under --rules
+    # paper, and both the exposure null and the per-band radius below would
+    # count a two-lobe cell twice.
+    bank = per_cell(pd.read_csv(os.path.join(REPO, cfg['bank'])))
     xml_root = ET.parse(arena_xml(cfg['arena'], REPO)).getroot()
 
     steps['obstacle_m'] = barrier_distance(steps.robot_x.to_numpy(),

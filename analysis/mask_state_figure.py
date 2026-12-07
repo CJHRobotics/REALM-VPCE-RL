@@ -71,6 +71,8 @@ from matplotlib.patches import Ellipse, Rectangle            # noqa: E402
 from realm_tools.place_cell_lib.field_plots import draw_env   # noqa: E402
 from realm_tools.rl_lib.mask_saliency import (                # noqa: E402
     action_logits, perturb, reference_vector)
+from realm_tools.place_cell_lib.field_bank import (            # noqa: E402
+    per_cell, spread)
 from realm_tools.rl_lib.path_plots import env_from_xml        # noqa: E402
 from realm_tools.simulation_lib.arena_paths import arena_xml  # noqa: E402
 
@@ -309,14 +311,13 @@ def render_state(i, ctx, out, tight=True, heat_vmax=None):
     with the heading label and the panel counts, and an encoder handed
     frames of three different sizes either refuses them or rescales them.
     """
-    (probe, cfg, steps, cells, bank, obs_all, env, xml_root,
+    (probe, cfg, steps, cells, bank, bank_lobes, obs_all, env, xml_root,
      model, args) = ctx
     st = steps.iloc[i]
     obs = obs_all[i]
     chosen = cells[(cells['start'] == st['start']) &
                    (cells['step'] == st['step'])].sort_values('rank')
     idx = chosen['cell_index'].to_numpy()
-    sub = bank.iloc[idx]
     a0 = int(st['action'])
 
     import torch
@@ -399,7 +400,7 @@ def render_state(i, ctx, out, tight=True, heat_vmax=None):
     else:
         vals, vmin, vmax = obs[hot] / peak, args.active_threshold, 1.0
         blabel = 'activation  (share of this state’s peak)'
-    field_panel(axB, env, xml_root, bank.iloc[hot], vals, st,
+    field_panel(axB, env, xml_root, *spread(bank_lobes, hot, vals), st,
                 plt.get_cmap('viridis'), blabel, vmin=vmin, vmax=vmax)
     axB.set_title('B   active fields', fontsize=10)
 
@@ -412,7 +413,7 @@ def render_state(i, ctx, out, tight=True, heat_vmax=None):
     # where it is still readable and no longer costs the map its contrast.
     # --heat-fixed-pct takes the other trade: comparable ink, flat frames.
     R = env['env_R']
-    heat = heat_map(sub, solo, R)
+    heat = heat_map(*spread(bank_lobes, idx, solo), R)
     hmax = float(np.nanmax(heat)) if np.isfinite(heat).any() else 0.0
     if heat_vmax is None:
         shown, vtop = (heat / hmax if hmax > 0 else heat), 1.0
@@ -482,7 +483,8 @@ def main():
         cfg = json.load(f)
     steps = pd.read_csv(f'{probe}/mask_steps.csv')
     cells = pd.read_csv(f'{probe}/mask_cells.csv')
-    bank = pd.read_csv(os.path.join(REPO, cfg['bank']))
+    bank_lobes = pd.read_csv(os.path.join(REPO, cfg['bank']))
+    bank = per_cell(bank_lobes)
     obs_all = np.load(f'{probe}/observations.npz')['observations']
 
     path = arena_xml(cfg['arena'], REPO)
@@ -495,7 +497,8 @@ def main():
         f"{REPO}/data/vpce/rl_runs/{cfg['run']}/model.zip", device='cpu',
         custom_objects={'lr_schedule': lambda _: 0.0,
                         'clip_range': lambda _: 0.0})
-    ctx = (probe, cfg, steps, cells, bank, obs_all, env, xml_root, model, args)
+    ctx = (probe, cfg, steps, cells, bank, bank_lobes, obs_all, env, xml_root,
+           model, args)
 
     if not args.all:
         on_start = steps[steps['start'] == args.start]
@@ -542,8 +545,8 @@ def main():
                 np.array(obs_all[i], dtype=np.float32)).unsqueeze(0)
             ref = reference_vector(x, cfg['mask_reference'])
             solo = solo_importance(model, x, ref, idx, int(st['action']))
-            peaks.append(float(np.nanmax(heat_map(bank.iloc[idx], solo,
-                                                  env['env_R'], n=120))))
+            peaks.append(float(np.nanmax(heat_map(
+                *spread(bank_lobes, idx, solo), env['env_R'], n=120))))
         heat_vmax = float(np.percentile(peaks, args.heat_fixed_pct))
         print(f'  importance vmax = {heat_vmax:.4f} '
               f'(p{args.heat_fixed_pct:g}; max was {max(peaks):.4f}; '

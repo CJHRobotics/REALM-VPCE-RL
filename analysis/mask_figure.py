@@ -41,6 +41,8 @@ from matplotlib.patches import Ellipse                       # noqa: E402
 from realm_tools.place_cell_lib.field_plots import draw_env   # noqa: E402
 from realm_tools.rl_lib.mask_saliency import (                # noqa: E402
     action_logits, perturb, reference_vector)
+from realm_tools.place_cell_lib.field_bank import (            # noqa: E402
+    lobes_of, per_cell, spread)
 from realm_tools.rl_lib.path_plots import env_from_xml        # noqa: E402
 from realm_tools.simulation_lib.arena_paths import arena_xml  # noqa: E402
 
@@ -83,7 +85,10 @@ def main():
         cfg = json.load(f)
     steps = pd.read_csv(f'{probe}/mask_steps.csv')
     cells = pd.read_csv(f'{probe}/mask_cells.csv')
-    bank = pd.read_csv(os.path.join(REPO, cfg['bank']))
+    # bank_lobes is one row per blob on the floor, bank one row per cell.
+    # Scalars come from the second, pictures from the first.
+    bank_lobes = pd.read_csv(os.path.join(REPO, cfg['bank']))
+    bank = per_cell(bank_lobes)
     obs_all = np.load(f'{probe}/observations.npz')['observations']
 
     i = pick_state(steps, args.start, args.step)
@@ -174,7 +179,8 @@ def main():
     gx = np.linspace(-R, R, 260)
     GX, GY = np.meshgrid(gx, gx)
     heat = np.zeros_like(GX)
-    for (_, r), wi in zip(bank.iloc[idx].iterrows(), solo):
+    lobes, lobe_w = spread(bank_lobes, idx, solo)
+    for (_, r), wi in zip(lobes.iterrows(), lobe_w):
         if wi <= 0:
             continue                      # deleting it HELPED; not support
         th = float(r['orientation_rad'])
@@ -256,7 +262,7 @@ def main():
 
     # ---------------------------------------------------------------- D
     draw_env(axD, env, xml_root)
-    sub = bank.iloc[idx]
+    sub = lobes_of(bank_lobes, idx)      # every blob, not one per cell
     for _, r in sub.iterrows():
         c = SCALE_COLOURS[int(r['scale']) % len(SCALE_COLOURS)]
         axD.add_patch(Ellipse((r['centroid_x'], r['centroid_y']),
