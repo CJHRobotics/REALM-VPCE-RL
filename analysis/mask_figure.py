@@ -42,8 +42,9 @@ from realm_tools.place_cell_lib.field_plots import draw_env   # noqa: E402
 from realm_tools.rl_lib.mask_saliency import (                # noqa: E402
     action_logits, perturb, reference_vector)
 from realm_tools.place_cell_lib.field_bank import (            # noqa: E402
-    lobes_of, per_cell, spread)
-from realm_tools.rl_lib.path_plots import env_from_xml        # noqa: E402
+    contains, lobes_of, per_cell, spread)
+from realm_tools.rl_lib.path_plots import (                  # noqa: E402
+    env_from_xml, goal_from_xml)
 from realm_tools.simulation_lib.arena_paths import arena_xml  # noqa: E402
 
 BEARING = ['E', 'NE', 'N', 'NW', 'W', 'SW', 'S', 'SE']
@@ -132,7 +133,8 @@ def main():
     axA.plot(path['robot_x'], path['robot_y'], '-', color='0.35', lw=1.6,
              zorder=8)
     axA.scatter(path['robot_x'], path['robot_y'], s=10, color='0.35', zorder=8)
-    axA.add_patch(plt.Circle((0, 0), 0.8, facecolor='gold', edgecolor='black',
+    axA.add_patch(plt.Circle(goal_from_xml(xml_root), 0.8,
+                         facecolor='gold', edgecolor='black',
                              lw=1.0, alpha=0.7, zorder=5))
     axA.plot(st['robot_x'], st['robot_y'], 'o', ms=11, color='darkgreen',
              mec='black', mew=1.0, zorder=11)
@@ -195,7 +197,8 @@ def main():
     im = axB.imshow(heat, origin='lower', extent=[-R, R, -R, R],
                     cmap='magma_r', interpolation='bilinear', zorder=1)
     draw_env(axB, env, xml_root)
-    axB.add_patch(plt.Circle((0, 0), 0.8, facecolor='none', edgecolor='gold',
+    axB.add_patch(plt.Circle(goal_from_xml(xml_root), 0.8,
+                         facecolor='none', edgecolor='gold',
                              lw=2.0, zorder=6))
     axB.plot(st['robot_x'], st['robot_y'], 'o', ms=11, color='limegreen',
              mec='black', mew=1.2, zorder=11)
@@ -203,9 +206,16 @@ def main():
     cb.set_label('drop in P(action) if that cell alone is removed',
                  fontsize=8)
     cb.ax.tick_params(labelsize=7.5)
+    # "Active here" is field membership, not a cut on the activation. A cut
+    # at a fraction of the state's largest activation compares one cell's
+    # response against another's and so ranks cells by width rather than by
+    # where the robot is; `contains` in field_bank.py carries the numbers.
+    # The old caption used 2% of the state peak, which called 448 of the
+    # 1014 cells active.
+    n_here = len(contains(bank_lobes, st['robot_x'], st['robot_y']))
     axB.set_title(f'B   where the decision came from\n'
-                  f'{len(idx)} cells of the {int((obs > obs.max() * 0.02).sum())} '
-                  f'active here, each weighted by what it alone contributes',
+                  f'{len(idx)} cells, against the {n_here} whose field holds '
+                  f'the robot, each weighted by what it alone contributes',
                   fontsize=10)
     axB.set_xticks([]); axB.set_yticks([])
 
@@ -274,7 +284,8 @@ def main():
     axD.scatter(sub['centroid_x'], sub['centroid_y'],
                 s=14, c=[SCALE_COLOURS[int(s) % len(SCALE_COLOURS)]
                          for s in sub['scale']], zorder=9)
-    axD.add_patch(plt.Circle((0, 0), 0.8, facecolor='gold', edgecolor='black',
+    axD.add_patch(plt.Circle(goal_from_xml(xml_root), 0.8,
+                         facecolor='gold', edgecolor='black',
                              lw=1.0, alpha=0.7, zorder=5))
     axD.plot(st['robot_x'], st['robot_y'], 'o', ms=11, color='darkgreen',
              mec='black', mew=1.0, zorder=11)

@@ -28,9 +28,12 @@ the largest is the defensible pick: it holds most of the cell's area and its
 scale band is the one the cell is usually described by. A PICTURE does not
 have to pick. Drawing one centroid for a two-lobe cell puts a mark between
 two blobs, possibly where the cell never fires, and the bank's own
-`multifield` column exists because that was already known to be wrong. 19%
-of circ_lm10_r10_o10's cells are multifield, so this is not a rare case to
-be waved through with a caveat.
+`multifield` column exists because that was already known to be wrong. 64
+of circ_lm10_r10_o10's 1014 cells (6.3%) hold more than one lobe, up to 9
+of them, so this is not a rare case to be waved through with a caveat.
+(The fit log's `multifield : 193` is that column summed over all 1143 bank
+ROWS, which counts a split cell once per lobe. Per cell it is 64 here and
+20 of 1001 in circ_lm10_r10_o10_tex.)
 
 NOTHING HERE DROPS A LOBE. per_cell keeps one row but records `n_lobes`, so
 a caller that wants to exclude multifield cells still can, and one that
@@ -133,3 +136,44 @@ def spread(bank, cells, values):
     per = pd.Series(np.asarray(values, dtype=float),
                     index=np.asarray(cells, dtype=int))
     return sub, per.loc[sub['cell_index']].to_numpy()
+
+
+def contains(bank, x, y, inflate=1.0):
+    """Cell indices whose fitted field contains the point (x, y).
+
+    Membership is tested against the drawn ellipse, which is the fit's own
+    mask (bins at or above half the cell's peak response, `mask_from_grid`
+    in rules.py) summarised by its second moments. So a cell passes this
+    test roughly when its activation at (x, y) is at least half of its own
+    peak over the arena, which is the definition of being in the field.
+    A cell whose field broke into lobes passes if ANY lobe contains the
+    point.
+
+    WHY NOT A THRESHOLD ON THE ACTIVATION ITSELF. A cut at a fraction of
+    the largest activation in the state compares one cell's response
+    against another's, and raw responses are not comparable between cells:
+    a wide cell answers strongly over most of the arena while a tight one
+    never reaches the same value anywhere. Measured on the two r = 10
+    arenas, sigma_feature correlates +0.71 and +0.69 with a cell's mean
+    activation across states, and the ten loudest cells at a state have
+    median radius_env_m of 1.20 m and 0.77 m against the banks' 0.50 m. A
+    population threshold therefore ranks cells by width, nearly
+    independently of where the robot is, and the cells holding the robot's
+    own position sit at median rank 12 and 18 of about a thousand. Pulling
+    them in by lowering the cut takes 320 of 1014 fields before every one
+    of them is shown in every state.
+
+    `inflate` scales both semi-axes, for a sensitivity check: at 1.0, 1.5
+    and 2.0 the two arenas give median 8, 18 and 28 cells, and 5, 13 and
+    23. A result that appears at one value only is not a result.
+    """
+    a = np.maximum(bank['semi_major_m'].to_numpy(dtype=float), 1e-6) * inflate
+    b = np.maximum(bank['semi_minor_m'].to_numpy(dtype=float), 1e-6) * inflate
+    t = bank['orientation_rad'].to_numpy(dtype=float)
+    dx = float(x) - bank['centroid_x'].to_numpy(dtype=float)
+    dy = float(y) - bank['centroid_y'].to_numpy(dtype=float)
+    # Into the ellipse's own frame, then the unit-disc test.
+    u = dx * np.cos(t) + dy * np.sin(t)
+    v = -dx * np.sin(t) + dy * np.cos(t)
+    hit = (u / a) ** 2 + (v / b) ** 2 <= 1.0
+    return np.unique(bank['cell_index'].to_numpy()[hit]).astype(int)

@@ -9,14 +9,26 @@ cells were active, and which of them the decision actually rested on.
 
 B AND C ARE DIFFERENT SETS OF CELLS, and that is the point of the pair.
 
-B is what the ENCODER produced: every cell firing above --active-threshold
-of the peak at this state, whether the policy used it or not. C is what the
-POLICY rested on: the minimal-mask set, each field weighted by how far the
-probability of the chosen action falls when that cell alone is deleted.
+B is WHERE THE ROBOT IS in the encoder's terms: the cells whose fitted
+field contains its position, whether the policy used them or not. C is what
+the POLICY rested on: the minimal-mask set, each field weighted by how far
+the probability of the chosen action falls when that cell alone is deleted.
 
-They barely overlap. At start 0 step 10, none of the three cells above 80%
-of peak appear in the 62-cell mask at all. Loudest is not most useful, and
-drawing the two panels from the same data would have hidden that.
+B used to be the cells above --active-threshold of the largest activation
+in the state, and that was the wrong cut. Raw responses are not comparable
+between cells, because a wide cell answers strongly over most of the arena
+while a tight one never reaches the same value anywhere: sigma_feature
+correlates +0.71 with a cell's mean activation across states, and the ten
+loudest cells at a state have median radius_env_m of 1.20 m against the
+bank's 0.50 m. So the cut ranked cells by width, nearly independently of
+where the robot was, and the fields actually holding its position sat at
+median rank 12 of 1014. At the old 0.80 default the panel drew 3 cells and
+missed two thirds of them; reaching all of them by lowering the cut takes
+320 of 1014 fields. `contains` in field_bank.py carries the measurement.
+
+The cells that clear the old cut without holding the robot are still drawn,
+as dashed rings, so the gap between the two criteria is in the figure.
+--active-mode population restores the old selection outright.
 
 WHAT "ACTIVATION" MEANS HERE, because it is not a firing rate. The observer
 runs with normalize='row' (`rbf_activations` in place_cells.py), so the raw
@@ -27,10 +39,15 @@ a typical state here is about 1.0e-2, so roughly 13x uniform.
 
 Two consequences. Within one state the row sum is a constant, so the
 ranking and the --active-threshold cut are exactly what they would be on
-the raw response. Across states they are not: the same share can mean very
-different raw responses depending on how many other cells matched, so these
-numbers must not be compared from one step to the next without undoing it,
-and the row sums are not recorded.
+the raw response. That is why the old cut cannot be rescued by changing the
+normalisation: the problem is not the row sum, it is that the comparison is
+ACROSS CELLS at a fixed location, when the only comparison that defines a
+field is WITHIN a cell across locations. Panel B now makes that comparison
+through the fitted mask instead. Across states the shares are not
+comparable either: the same share can mean very different raw responses
+depending on how many other cells matched, so these numbers must not be
+compared from one step to the next without undoing it, and the row sums are
+not recorded.
 
 'minmax' in that module is a different thing again -- per cell down a
 column, over a batch of observations -- and is not what the RL path uses.
@@ -72,8 +89,9 @@ from realm_tools.place_cell_lib.field_plots import draw_env   # noqa: E402
 from realm_tools.rl_lib.mask_saliency import (                # noqa: E402
     action_logits, perturb, reference_vector)
 from realm_tools.place_cell_lib.field_bank import (            # noqa: E402
-    per_cell, spread)
-from realm_tools.rl_lib.path_plots import env_from_xml        # noqa: E402
+    contains, lobes_of, per_cell, spread)
+from realm_tools.rl_lib.path_plots import (                  # noqa: E402
+    env_from_xml, goal_from_xml)
 from realm_tools.simulation_lib.arena_paths import arena_xml  # noqa: E402
 
 BEARING = ['E', 'NE', 'N', 'NW', 'W', 'SW', 'S', 'SE']
@@ -211,13 +229,18 @@ def field_panel(ax, env, xml_root, sub, values, st, cmap, label,
     """Fitted ellipses shaded by `values`, over the robot's position.
 
     Largest field first so a 6 m blob cannot bury the small ones it sits on
-    -- the failure that took panel D off the methods figure. The position
-    dot goes down FIRST and the fields cover it, so the panel reads as the
-    fields over the place rather than a marker sitting on top of them.
+    -- the failure that took panel D off the methods figure.
+
+    The position dot sits ON TOP. It used to go down first and let the
+    fields cover it, so the panel read as the fields over the place rather
+    than a marker on them, which was fine while the panel drew two or three
+    loud fields from anywhere in the arena. Panel B now draws the fields
+    that CONTAIN the robot, a median of 8 and as many as 18, and a claim
+    about where the robot is cannot be made in a panel that has buried it.
     """
     draw_env(ax, env, xml_root)
     ax.plot(st['robot_x'], st['robot_y'], 'o', ms=10, color='limegreen',
-            mec='black', mew=1.2, zorder=2)
+            mec='black', mew=1.2, zorder=12)
     norm = matplotlib.colors.Normalize(vmin, vmax if vmax is not None
                                        else max(float(np.max(values)), 1e-12))
     order = np.argsort(-(sub['semi_major_m'] * sub['semi_minor_m']).to_numpy())
@@ -253,7 +276,8 @@ def field_panel(ax, env, xml_root, sub, values, st, cmap, label,
                sub['centroid_y'].to_numpy()[order],
                s=13, c=[cmap(norm(v)) for v in values[order]],
                edgecolors='0.25', linewidths=0.4, zorder=9)
-    ax.add_patch(plt.Circle((0, 0), 0.8, facecolor='gold', edgecolor='black',
+    ax.add_patch(plt.Circle(goal_from_xml(xml_root), 0.8,
+                         facecolor='gold', edgecolor='black',
                             lw=1.0, alpha=0.7, zorder=5))
     cb = ax.figure.colorbar(
         matplotlib.cm.ScalarMappable(norm=norm, cmap=cmap), ax=ax,
@@ -370,7 +394,8 @@ def render_state(i, ctx, out, tight=True, heat_vmax=None):
              zorder=8)
     axA.scatter(walked['robot_x'], walked['robot_y'], s=10, color='0.35',
                 zorder=8)
-    axA.add_patch(plt.Circle((0, 0), 0.8, facecolor='gold', edgecolor='black',
+    axA.add_patch(plt.Circle(goal_from_xml(xml_root), 0.8,
+                         facecolor='gold', edgecolor='black',
                              lw=1.0, alpha=0.7, zorder=5))
     axA.plot(st['robot_x'], st['robot_y'], 'o', ms=11, color='darkgreen',
              mec='black', mew=1.0, zorder=11)
@@ -383,26 +408,63 @@ def render_state(i, ctx, out, tight=True, heat_vmax=None):
     axA.set_xticks([]); axA.set_yticks([])
 
     # --------------------------------------------------------------- B
-    # EVERY cell firing near the peak, not just the ones the mask chose --
-    # so B is the encoder's answer and C is the policy's, and the reader
-    # can see how little they have in common.
+    # THE CELLS WHOSE FIELD HOLDS THE ROBOT, not the loudest cells in the
+    # vector. `contains` explains the difference and carries the measured
+    # numbers; the short version is that a cut at a fraction of the state's
+    # largest activation compares one cell's response against another's,
+    # and that comparison ranks cells by width rather than by position. It
+    # put the cells over the robot's own position at median rank 12 of
+    # 1014, so at the old default of 0.80 the panel drew 3 cells and 2 of
+    # every 3 fields holding the robot were missing from it.
+    #
+    # --active-mode population restores the old cut, for the comparison.
     #
     # Coloured by SHARE OF THIS STATE'S PEAK, not by the raw activation.
     # The observation is row-normalised, so an activation is a share of a
     # population total that changes from state to state; holding the bar at
-    # [threshold, 1] makes the colour mean the same thing in every frame,
-    # which an absolute scale could not do across a trajectory.
+    # [0, 1] makes the colour mean the same thing in every frame, which an
+    # absolute scale could not do across a trajectory.
     peak = float(obs.max())
-    hot = np.where(obs >= args.active_threshold * peak)[0]
+    loud = np.where(obs >= args.active_threshold * peak)[0]
+    if args.active_mode == 'field':
+        hot = contains(bank_lobes, st['robot_x'], st['robot_y'],
+                       args.field_inflate)
+        lo = 0.0
+    else:
+        hot = loud
+        lo = args.active_threshold
     if args.absolute_activation:
-        vals, vmin, vmax = obs[hot], args.active_threshold * peak, peak
+        vals, vmin, vmax = obs[hot], lo * peak, peak
         blabel = 'activation'
     else:
-        vals, vmin, vmax = obs[hot] / peak, args.active_threshold, 1.0
+        vals, vmin, vmax = obs[hot] / peak, lo, 1.0
         blabel = 'activation  (share of this state’s peak)'
     field_panel(axB, env, xml_root, *spread(bank_lobes, hot, vals), st,
                 plt.get_cmap('viridis'), blabel, vmin=vmin, vmax=vmax)
-    axB.set_title('B   active fields', fontsize=10)
+
+    # The loud cells this panel no longer selects, outlined so the gap
+    # between the two criteria stays visible in the figure rather than
+    # living only in the text.
+    far_loud = np.setdiff1d(loud, hot)
+    if args.active_mode == 'field' and len(far_loud):
+        for _, r in lobes_of(bank_lobes, far_loud).iterrows():
+            axB.add_patch(Ellipse((r['centroid_x'], r['centroid_y']),
+                                  width=2 * r['semi_major_m'],
+                                  height=2 * r['semi_minor_m'],
+                                  angle=np.degrees(r['orientation_rad']),
+                                  facecolor='none', edgecolor='0.30',
+                                  lw=1.1, ls=(0, (3, 2)), zorder=4))
+        axB.text(0.5, -0.012,
+                 f'dashed: {len(far_loud)} cell(s) above '
+                 f'{args.active_threshold:.0%} of the state’s peak '
+                 f'that do not hold the robot',
+                 transform=axB.transAxes, fontsize=7, color='0.25',
+                 ha='center', va='top')
+    axB.set_title('B   active fields  (the robot is inside these)'
+                  if args.active_mode == 'field'
+                  else f'B   active fields  (above '
+                       f'{args.active_threshold:.0%} of the state’s peak)',
+                  fontsize=10)
 
     # --------------------------------------------------------------- C
     # RELATIVE BY DEFAULT, for the same reason as B. The strongest field's
@@ -425,7 +487,8 @@ def render_state(i, ctx, out, tight=True, heat_vmax=None):
                     cmap='magma_r', interpolation='bilinear', zorder=1,
                     vmin=0.0, vmax=vtop)
     draw_env(axC, env, xml_root)
-    axC.add_patch(plt.Circle((0, 0), 0.8, facecolor='none', edgecolor='gold',
+    axC.add_patch(plt.Circle(goal_from_xml(xml_root), 0.8,
+                         facecolor='none', edgecolor='gold',
                              lw=2.0, zorder=6))
     axC.plot(st['robot_x'], st['robot_y'], 'o', ms=10, color='limegreen',
              mec='black', mew=1.2, zorder=11)
@@ -445,7 +508,8 @@ def render_state(i, ctx, out, tight=True, heat_vmax=None):
                 **({'bbox_inches': 'tight'} if tight else {}))
     plt.close(fig)
     return dict(start=int(st['start']), step=int(st['step']),
-                n_hot=len(hot), n_mask=len(idx),
+                n_hot=len(hot), n_mask=len(idx), n_loud=len(loud),
+                n_loud_elsewhere=len(far_loud),
                 overlap=len(set(hot.tolist()) & set(idx.tolist())),
                 solo_max=float(solo.max()) if len(solo) else 0.0)
 
@@ -458,10 +522,25 @@ def main():
     ap.add_argument('--start', type=int, default=0)
     ap.add_argument('--step', type=int, default=None,
                     help='default: the median set size on that start')
+    ap.add_argument('--active-mode', choices=('field', 'population'),
+                    default='field',
+                    help="what panel B counts as active. 'field' (default): "
+                         'the cells whose fitted field contains the robot, '
+                         'which is 2-18 cells on the states measured so far. '
+                         "'population': every cell at or above "
+                         '--active-threshold of the largest activation in '
+                         'the state, the old behaviour, 1-15 cells at 0.80 '
+                         'and biased toward wide fields wherever the robot is')
+    ap.add_argument('--field-inflate', type=float, default=1.0,
+                    help='scale both semi-axes before testing whether a '
+                         'field contains the robot, for a sensitivity check '
+                         '(1.0/1.5/2.0 give a median of 8/18/28 cells on '
+                         'circ_lm10_r10_o10). Only with --active-mode field')
     ap.add_argument('--active-threshold', type=float, default=0.80,
-                    help='panel B draws every cell at or above this fraction '
-                         'of the peak activation at the state (default 0.80, '
-                         'which is 1-12 cells on the states measured so far)')
+                    help='the population cut: the fraction of the state\'s '
+                         'peak activation a cell must reach. Selects panel B '
+                         'under --active-mode population, and under field '
+                         'mode still picks the cells drawn as dashed rings')
     ap.add_argument('--absolute-activation', action='store_true',
                     help="colour B by the raw share rather than by the "
                          "fraction of the state's peak; not frame-stable")
@@ -518,7 +597,8 @@ def main():
         info = render_state(i, ctx, out)
         print(f'start {info["start"]} step {info["step"]}: '
               f'B {info["n_hot"]} cells, C {info["n_mask"]} cells, '
-              f'{info["overlap"]} in both')
+              f'{info["overlap"]} in both; {info["n_loud"]} cells clear the '
+              f'population cut, {info["n_loud_elsewhere"]} of them elsewhere')
         print(f'  -> {out}')
         return
 

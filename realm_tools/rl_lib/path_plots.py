@@ -39,6 +39,19 @@ def env_from_xml(xml_root, fallback_xy=None):
     return build_env(xy, xml_root)
 
 
+def goal_from_xml(xml_root, default=(0.0, 0.0)):
+    """The goal's (x, y), for drawing it where it actually is.
+
+    Hardcoding the origin was right while every arena kept its goal there,
+    and silently wrong the moment one did not. circ_lm10_r10_o10 puts the
+    goal at (0, 5), so a figure drawn against the old constant marks open
+    floor 5 m south of it, and nothing about the picture looks broken.
+    """
+    from realm_tools.simulation_lib.environment_parser import parse_all_goals
+    goals = parse_all_goals(xml_root)
+    return (goals[0]['x'], goals[0]['y']) if goals else default
+
+
 def _draw_one(ax, rec, env, xml_root, goal, goal_radius, show_start_label=True):
     draw_env(ax, env, xml_root)
     xy = np.asarray(rec['xy'], dtype=float).reshape(-1, 2)
