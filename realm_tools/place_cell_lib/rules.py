@@ -61,6 +61,11 @@ import pandas as pd
 from scipy.cluster.hierarchy import linkage
 from scipy import ndimage
 
+# The constant that relates the two size measures. A Gaussian field's total
+# response over its peak is its half-max footprint divided by ln 2, so
+# area_eff = area_env / LN2 exactly for an honest field. See AREA_EFF_NOTE.
+LN2 = float(np.log(2.0))
+
 try:
     import torch
     _HAS_TORCH = True
@@ -235,6 +240,9 @@ DEFAULT_CFG = dict(
     # 'members' how many sampled locations the node holds. Equivalent in
     #           intent -- members ~ density * area -- but computed from the
     #           dendrogram alone.
+    # 'effective' the cell's TOTAL response divided by its peak, as an area.
+    #           See AREA_EFF_NOTE below for why the other two cannot catch a
+    #           globally active cell and this one can.
     #
     # The difference is not precision, it is what the admission decision is
     # allowed to know. 'area' reaches through the environment readout to where
@@ -251,6 +259,42 @@ DEFAULT_CFG = dict(
     # which is the distinction this module already draws for Rule 12 and for
     # distance-to-the-wall.
     SIZE_MEASURE     = 'area',
+
+    # AREA_EFF_NOTE -- why 'effective' exists.
+    #
+    # 'area' measures the footprint above HALF THE CELL'S OWN PEAK. A cell
+    # that answers over the whole arena with one sharp spike on top of that
+    # plateau has a small such footprint, so it passes Rule 9, lands in a
+    # fine scale band, and gets an ellipse describing the spike rather than
+    # the cell. Measured on both r = 10 arenas by reading every cell's
+    # response map: 14% of cells respond over more than 31 m^2 of a 314 m^2
+    # arena while their half-max mask is under 3 m^2. The worst,
+    # circ_lm10_r10_o10_tex cell 433, spreads 142 m^2 against a 0.69 m^2
+    # mask, a factor of 205.
+    #
+    # 'members' does not catch them either: it measures the node's size in
+    # the dendrogram, which says nothing about how far the cell's response
+    # reaches.
+    #
+    # 'effective' is the integral of the response divided by its peak:
+    #
+    #     area_eff = (mean response over the samples / peak) * env_area
+    #
+    # the area a box-shaped field at full strength would need to carry the
+    # same total response. For a Gaussian field it is exactly
+    # area_env / ln 2, so the two track each other at a fixed ratio for an
+    # honest field and diverge for a flat one. Rules 8 and 9 are therefore
+    # compared against area_min / ln 2 and area_max / ln 2, which leaves a
+    # Gaussian field at the old ceiling exactly at the new one: the rule is
+    # not tightened for honest cells, it only stops being blind to spread.
+    #
+    # IT IS POSITION-FREE, which is why it can be used under the size-only
+    # preset. The mean and the peak are taken over the SAMPLES, not over the
+    # floor bins, so no individual position is read; env_area enters as one
+    # global constant, exactly as the density does in radius_members_m.
+    #
+    # It is recorded as area_eff_m2 in the bank whatever SIZE_MEASURE is, so
+    # a library fitted the old way can still be audited for this.
 
     # --- Rule 1 (FIELD_UNIT='cluster' only) -------------------------------
     CC_FRAC_MIN      = 0.80,       # largest connected component / mask area
@@ -851,9 +895,15 @@ def _bin_indices(xy, G):
 def environment_readout(X, xy, cand_mu, cand_sigma, G, C, device, half_id, verbose=True):
     """Per-candidate response map on the floor, plus the two split-half maps.
 
-    Returns three (n_cand, n_bins) float32 arrays of per-bin peak response:
-    over all locations, over half 0, and over half 1. The expensive part —
-    the (N x D) @ (D x batch) product — is shared between all three.
+    Returns three (n_cand, n_bins) float32 arrays of per-bin peak response —
+    over all locations, over half 0, and over half 1 — and two (n_cand,)
+    arrays, the mean and the peak of the response over the SAMPLES. The
+    expensive part, the (N x D) @ (D x batch) product, is shared by all of
+    them, so the two extra reductions are free.
+
+    The per-sample pair is what area_eff is built from, and it is taken
+    before the floor binning on purpose: a mean over samples reads no
+    position, while a mean over bins would. See AREA_EFF_NOTE.
     """
     n_cand, D = cand_mu.shape
     n_bins = G['gx'] * G['gy']
@@ -862,6 +912,8 @@ def environment_readout(X, xy, cand_mu, cand_sigma, G, C, device, half_id, verbo
     out_all = np.zeros((n_cand, n_bins), dtype=np.float32)
     out_a   = np.zeros((n_cand, n_bins), dtype=np.float32)
     out_b   = np.zeros((n_cand, n_bins), dtype=np.float32)
+    samp_mean = np.zeros(n_cand, dtype=np.float64)
+    samp_peak = np.zeros(n_cand, dtype=np.float64)
     t0 = time.time()
 
     on_gpu = device is not None and device.type == 'cuda' and _fits_on_gpu(X, device)
@@ -882,6 +934,8 @@ def environment_readout(X, xy, cand_mu, cand_sigma, G, C, device, half_id, verbo
             torch.clamp_(d2, min=0)
             S = torch.where(S > 0, S, torch.ones_like(S))
             raw = torch.exp(-d2 / (2.0 * S[None, :] ** 2))          # (N, b)
+            samp_mean[s:e] = raw.mean(dim=0).double().cpu().numpy()
+            samp_peak[s:e] = raw.amax(dim=0).double().cpu().numpy()
             for tgt, sel in ((out_all, None), (out_a, m0), (out_b, m1)):
                 r = raw if sel is None else raw[sel]
                 idx = flatg if sel is None else flatg[sel]
@@ -906,6 +960,8 @@ def environment_readout(X, xy, cand_mu, cand_sigma, G, C, device, half_id, verbo
             np.maximum(d2, 0, out=d2)
             S = np.where(S > 0, S, 1.0).astype(np.float32)
             raw = np.exp(-d2 / (2.0 * S[None, :] ** 2))
+            samp_mean[s:e] = raw.mean(axis=0)
+            samp_peak[s:e] = raw.max(axis=0)
             for tgt, sel in ((out_all, None), (out_a, sel_a), (out_b, sel_b)):
                 r = raw if sel is None else raw[sel]
                 idx = flat if sel is None else flat[sel]
@@ -914,7 +970,7 @@ def environment_readout(X, xy, cand_mu, cand_sigma, G, C, device, half_id, verbo
             del d2, raw
     if verbose:
         print(f'  environment readout: {n_cand} candidates in {time.time()-t0:.1f}s')
-    return out_all, out_a, out_b
+    return out_all, out_a, out_b, samp_mean, samp_peak
 
 
 def _fill_empty_bins(grid2d, occupied, in_env):
@@ -1248,14 +1304,46 @@ def prepare_candidates(X, xy, env, D2_feat, feat_med, xy_med, cfg=None,
 
     # --- environment readout ---------------------------------------------
     half_id = rng.integers(0, 2, size=N)
-    resp_all, resp_a, resp_b = environment_readout(
+    resp_all, resp_a, resp_b, samp_mean, samp_peak = environment_readout(
         X, xy, cand_mu, cand_sigma, G, C, device, half_id, verbose=verbose)
+
+    # The spread measure. mean/peak is the fraction of its own peak the cell
+    # holds on average over the sampled set; times the floor those samples
+    # tile, that is the integral of the normalised response. Both terms come
+    # from the samples, so no position is read -- see AREA_EFF_NOTE. A
+    # degenerate candidate (sigma 0, identical vectors) has peak 0 and is
+    # given area 0, which Rule 8 then rejects as too small.
+    #
+    # N * spacing^2, NOT env_area. The collection keeps out of a margin at
+    # the wall and out of the obstacles, so the sampled floor is smaller
+    # than the arena and scaling by the arena would inflate every cell's
+    # area_eff by the same factor -- harmless for ranking, wrong against a
+    # ceiling in m^2. Measured on circ_lm10_r10_o10: 32,732 samples at
+    # 0.09372 m tile 287 m^2 of a 314 m^2 arena, so the arena would read 9%
+    # high. The spacing is the lattice's, not C['BIN_M'], because an
+    # explicit --bin-m leaves BIN_M unrelated to the sampling.
+    samp_area = float(N) * lattice_spacing(xy) ** 2
+    area_eff = np.where(samp_peak > 0,
+                        samp_mean / np.maximum(samp_peak, 1e-300), 0.0)
+    area_eff = area_eff * samp_area
+    if verbose:
+        print(f'  sampled floor: {samp_area:.1f} m^2 of a {env["env_area"]:.1f} '
+              f'm^2 arena ({100 * samp_area / env["env_area"]:.0f}%)')
+        print(f'  effective area: median {np.median(area_eff):.2f} m^2, '
+              f'p99 {np.percentile(area_eff, 99):.1f}, max {area_eff.max():.1f}')
+    if not 0.4 < samp_area / env['env_area'] < 1.6:
+        print(f'  WARNING: the lattice tiles {samp_area:.0f} m^2 against an '
+              f'arena of {env["env_area"]:.0f} m^2. area_eff assumes the '
+              f'samples cover the floor uniformly; if they do not, '
+              f"SIZE_MEASURE='effective' is comparing against the wrong "
+              f'ceiling.')
 
     return dict(G=G, occupied=occupied, env=env, N=N, D=D, tag=tag,
                 feat_med=feat_med, tree=tree,
                 cand=cand, cand_mu=cand_mu, cand_sigma=cand_sigma,
                 parent=parent, children=children, depth=depth, count=count,
                 resp_all=resp_all, resp_a=resp_a, resp_b=resp_b,
+                area_eff=area_eff,
                 area_min=area_min, area_max=area_max, r_min=r_min, r_max=r_max,
                 min_members=min_members, max_members=max_members)
 
@@ -1276,6 +1364,7 @@ def admit_fields(ctx, cfg=None, verbose=True):
     parent, children, depth, count = (ctx['parent'], ctx['children'],
                                       ctx['depth'], ctx['count'])
     resp_all, resp_a, resp_b = ctx['resp_all'], ctx['resp_a'], ctx['resp_b']
+    area_eff_cand = ctx['area_eff']
     feat_med = ctx['feat_med']
     area_min, area_max = ctx['area_min'], ctx['area_max']
     r_min, r_max = ctx['r_min'], ctx['r_max']
@@ -1342,14 +1431,35 @@ def admit_fields(ctx, cfg=None, verbose=True):
     n_mem = count[cand[clu]].astype(np.float64)
     r_mem = np.sqrt(n_mem / max(density * np.pi, 1e-12))
 
+    # Spread is a property of the CELL, not of one of its lobes, so every
+    # lobe of a split cluster carries the cluster's value.
+    area_eff = area_eff_cand[clu]
+    # The equivalent honest-field radius: the r_eq a Gaussian field holding
+    # this much total response would have. Equal to r_eq for a clean field,
+    # which keeps the scale labels comparable across size measures.
+    r_eff = np.sqrt(area_eff * LN2 / np.pi)
+
     if C['SIZE_MEASURE'] == 'members':
         pass_size = (n_mem >= min_members) & (n_mem <= max_members)
     elif C['SIZE_MEASURE'] == 'area':
         pass_size = (area >= area_min) & (area <= area_max)            # Rules 8, 9
+    elif C['SIZE_MEASURE'] == 'effective':
+        # Bounds divided by ln 2 so a Gaussian field at the old ceiling sits
+        # exactly at the new one: this does not tighten Rule 9 for an honest
+        # cell, it stops the rule being blind to spread. See AREA_EFF_NOTE.
+        pass_size = ((area_eff >= area_min / LN2)
+                     & (area_eff <= area_max / LN2))
     else:
-        raise ValueError(f"SIZE_MEASURE must be 'area' or 'members', "
-                         f"not {C['SIZE_MEASURE']!r}")
+        raise ValueError(f"SIZE_MEASURE must be 'area', 'members' or "
+                         f"'effective', not {C['SIZE_MEASURE']!r}")
     funnel.append(('rule_8_9_size', int(pass_size.sum())))
+    if verbose and C['SIZE_MEASURE'] == 'effective':
+        too_big = int((area_eff > area_max / LN2).sum())
+        print(f'[{tag}] Rule 9 on effective area (ceiling '
+              f'{area_max / LN2:.1f} m^2): {too_big} of {n_cand} candidate '
+              f'fields rejected as too spread out; of those, '
+              f'{int(((area_eff > area_max / LN2) & (area <= area_max)).sum())} '
+              f'would have passed on their half-max footprint')
 
     if C['FIELD_UNIT'] == 'subfield':
         # Rule 1 does not apply to subfields; the stage is kept, passing
@@ -1398,7 +1508,8 @@ def admit_fields(ctx, cfg=None, verbose=True):
     # SIZE_MEASURE='members' the grouping is position-free too -- otherwise
     # admission would be clean and the scale label it is reported under
     # would not be.
-    band = assign_bands(r_mem if C['SIZE_MEASURE'] == 'members' else r_eq,
+    band = assign_bands({'members': r_mem, 'effective': r_eff}.get(
+                            C['SIZE_MEASURE'], r_eq),
                         r_min, C['BAND_RATIO'])
 
     # Rule 11 — larger and more reliable fields claim their territory first.
@@ -1441,6 +1552,11 @@ def admit_fields(ctx, cfg=None, verbose=True):
             # is measured through the floor projection.
             radius_members_m=float(r_mem[k]),
             area_env_m2=float(area[k]), radius_env_m=float(r_eq[k]),
+            # Total response over peak, as an area. area_eff_m2 /
+            # (area_env_m2 / ln 2) is 1 for a Gaussian field and large for a
+            # cell whose ellipse understates it. Written whatever
+            # SIZE_MEASURE is, so an old library can still be audited.
+            area_eff_m2=float(area_eff[k]), radius_eff_m=float(r_eff[k]),
             semi_major_m=float(a_ax[k]), semi_minor_m=float(b_ax[k]),
             elongation=float(elong[k]), orientation_rad=float(theta[k]),
             centroid_x=float(cx[k]), centroid_y=float(cy[k]),
@@ -1455,7 +1571,8 @@ def admit_fields(ctx, cfg=None, verbose=True):
     BANK_COLUMNS = ['node_id', 'subfield_id', 'n_subfields',
                     'n_selected_subfields', 'multifield',
                     'depth', 'n_members', 'sigma_feature', 'radius_members_m',
-                    'area_env_m2', 'radius_env_m', 'semi_major_m', 'semi_minor_m',
+                    'area_env_m2', 'radius_env_m', 'area_eff_m2',
+                    'radius_eff_m', 'semi_major_m', 'semi_minor_m',
                     'elongation', 'orientation_rad', 'centroid_x', 'centroid_y',
                     'dist_to_wall_m', 'scale', 'cc_frac', 'n_components',
                     'split_half_iou', 'parent_id', 'is_leaf']

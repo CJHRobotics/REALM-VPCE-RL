@@ -182,9 +182,23 @@ def response_maps(arena, ensemble_path, use_gpu=True, subsample=None,
     # half_id is only read for the two split-half maps, which this figure
     # does not use; a constant keeps the work it does on them trivial.
     half_id = np.zeros(len(xy), dtype=np.int64)
-    resp, _, _ = R.environment_readout(
+    resp, _, _, samp_mean, samp_peak = R.environment_readout(
         X, xy, np.ascontiguousarray(ens.centers, dtype=np.float32),
         np.asarray(ens.radii, dtype=np.float32), G, C, device, half_id)
+
+    # The same quantity Rule 9 compares against under SIZE_MEASURE
+    # 'effective', printed here so the sheet arrives with the list of cells
+    # that are spread over the arena rather than placed in it.
+    area_eff = np.where(samp_peak > 0, samp_mean / np.maximum(samp_peak, 1e-300),
+                        0.0) * env['env_area']
+    ceiling = R.resolve_cfg(None)['RULE9_AREA_FRAC'] * env['env_area'] / R.LN2
+    over = np.flatnonzero(area_eff > ceiling)
+    print(f'  effective area: median {np.median(area_eff):.2f} m^2, '
+          f'max {area_eff.max():.1f}, arena {env["env_area"]:.0f}', flush=True)
+    print(f'  over the Rule 9 effective ceiling ({ceiling:.1f} m^2): '
+          f'{len(over)} of {len(area_eff)} cells', flush=True)
+    for c in over[np.argsort(-area_eff[over])][:15]:
+        print(f'      cell {c:5d}  area_eff {area_eff[c]:7.1f} m^2', flush=True)
 
     # The same hole-filling the mask saw, so a bin that happens to hold no
     # sample does not punch a dark speck through a field.

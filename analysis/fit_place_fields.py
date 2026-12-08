@@ -53,6 +53,7 @@ Usage
     python3 analysis/fit_place_fields.py circ_lm8_r10 --scale 2-5      # multiscale
     python3 analysis/fit_place_fields.py circ_lm8_r10 --scale-m 0.4 1.5
     python3 analysis/fit_place_fields.py circ_lm8_r10 --channels hog   # one channel
+    python3 analysis/fit_place_fields.py circ_lm8_r10 --size-measure effective
     python3 analysis/fit_place_fields.py circ_lm8_r10 --subsample 8000 # quick
     python3 analysis/fit_place_fields.py --inspect data/vpce/place_fields/...h5
 
@@ -160,6 +161,15 @@ def main():
     ap.add_argument('--rules', default='size-only', choices=sorted(RULE_PRESETS),
                     help='admission rules (default: size-only -- size is the '
                          'only rule that rejects, measured on member count)')
+    ap.add_argument('--size-measure', default=None,
+                    choices=('members', 'area', 'effective'),
+                    help="override what Rules 8 and 9 measure, whatever the "
+                         "preset says. 'effective' is total response over "
+                         "peak as an area, which is the only one of the "
+                         "three that rejects a cell responding over the "
+                         "whole arena with one sharp peak on top; see "
+                         "AREA_EFF_NOTE in rules.py. Position-free, so it "
+                         "composes with --rules size-only")
     ap.add_argument('--scale-m', nargs=2, type=float, metavar=('LO', 'HI'),
                     default=None,
                     help='admit only fields whose implied radius is in this '
@@ -278,6 +288,8 @@ def main():
     cfg = dict(RULE_PRESETS[args.rules])
     cfg.update(LAMBDA=args.lam, BIN_M=args.bin_m, RANDOM_SEED=args.seed,
                USE_GPU=not args.no_gpu)
+    if args.size_measure:
+        cfg['SIZE_MEASURE'] = args.size_measure
     if args.scale_m:
         # Stated in metres because that is the unit the scale question is
         # asked in, converted to the area fractions the rules hold, and from
@@ -288,7 +300,8 @@ def main():
         cfg['RULE9_AREA_FRAC'] = float(np.pi * hi ** 2 / env['env_area'])
         print(f'  size window: r in [{lo:g}, {hi:g}] m')
     print(f'  rules: {args.rules}  (size measured on '
-          f'{cfg.get("SIZE_MEASURE", "area")})')
+          f'{cfg.get("SIZE_MEASURE", "area")}'
+          + ('  [--size-measure override]' if args.size_measure else '') + ')')
 
     bank_df, kept_mu, report = R.build_bank(
         X, xy, env, D2_feat, feat_med, xy_med, cfg=cfg, device=device,
