@@ -149,10 +149,21 @@ echo
 # --- fit ------------------------------------------------------------------
 # Not under `set -e`: a non-zero exit still has figures worth mailing in some
 # cases, and the status is reported and re-raised at the end.
+# Teed, so the ensemble path the fit prints can be read back. PIPESTATUS,
+# not $?, or the status would be tee's.
+FIT_OUT="$(mktemp "${TMPDIR:-/tmp}/fitout.XXXXXX")"
+trap 'rm -f "$T_MARK" "$FIT_OUT"' EXIT
 set +e
-"$PYTHON_BIN" analysis/fit_place_fields.py "$ARENA" "${FIT_ARGS[@]+"${FIT_ARGS[@]}"}"
-STATUS=$?
+"$PYTHON_BIN" analysis/fit_place_fields.py "$ARENA" \
+    "${FIT_ARGS[@]+"${FIT_ARGS[@]}"}" 2>&1 | tee "$FIT_OUT"
+STATUS=${PIPESTATUS[0]}
 set -e
+
+# What this fit wrote, from the line the fit printed. Everything below
+# scopes to it rather than to mtime: two fits for different arenas run side
+# by side on this cluster, and an mtime window catches both.
+NEW_ENS="$(grep -m1 '^ENSEMBLE_PATH=' "$FIT_OUT" | cut -d= -f2-)"
+STEM="$(basename "${NEW_ENS%.h5}")"
 
 echo
 echo "Finished : $(date -Is)  (exit ${STATUS})"
@@ -168,12 +179,16 @@ echo "Finished : $(date -Is)  (exit ${STATUS})"
 # would have been fine, but a silent empty attachment list is the exact
 # failure this job exists to avoid, and the loop also lets the script be
 # dry-run on a laptop before it is queued.
+#
+# Scoped BY STEM as well as by mtime. The figures and the bank are named
+# from the ensemble, so a sibling job fitting another arena at the same
+# time no longer has its bank mailed out with this one's.
 ATTACH=()
 while IFS= read -r f; do
     [[ -n "$f" ]] && ATTACH+=("$f")
 done < <(
-    find analysis/figures/place_fields -name '*.png' -newer "$T_MARK" 2>/dev/null
-    find data/vpce/place_fields -name '*_bank.csv' -newer "$T_MARK" 2>/dev/null
+    find analysis/figures/place_fields -name "${STEM:-}*.png" -newer "$T_MARK" 2>/dev/null
+    find data/vpce/place_fields -name "${STEM:-}_bank.csv" -newer "$T_MARK" 2>/dev/null
 )
 
 echo "--- produced ---"
@@ -264,16 +279,19 @@ if [[ "${CELL_MAPS:-1}" == "1" && $STATUS -eq 0 ]]; then
     mkdir -p "$MAPS_DIR"
     echo
     echo "--- per-cell response sheet ---"
-    # The ensemble THIS run wrote, found by mtime, not rebuilt from $ARENA.
-    # --channels and --out both move it, and reconstructing the name here
-    # would quietly draw the new fit's sheet from the old fit's ensemble:
-    # same arena, same dtypes, different cells.
-    NEW_ENS="$(find data/vpce/place_fields -name '*.h5' -newer "$T_MARK" \
-                 2>/dev/null | head -1)"
+    # NEW_ENS is the path the fit ITSELF printed, read above. Not
+    # reconstructed from $ARENA, which --channels and --out both move, and
+    # not `find -newer | head -1`, which is what the 2026-12-07 run used:
+    # two fits were in flight, both dropped a new .h5 in this directory
+    # inside the same minute, and the tex job picked up the uniform job's
+    # ensemble. Same feature width, so nothing downstream objected, and it
+    # drew one arena's cells against the other arena's dataset.
+    # cell_field_maps.py now also refuses that pairing on the `maze`
+    # attribute, so this is the first of two locks.
     if [[ -z "$NEW_ENS" ]]; then
         echo "(no ensemble from this run, so no sheet)"
     else
-        MAPS_NAME="$(basename "${NEW_ENS%.h5}")"
+        MAPS_NAME="$STEM"
         # Clear this library's previous output, so a half-finished rerun
         # cannot leave a sheet from one fit beside a viewer from another.
         rm -f "$MAPS_DIR/${MAPS_NAME}_cell_field_maps"*

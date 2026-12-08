@@ -129,8 +129,26 @@ def response_maps(arena, ensemble_path, use_gpu=True, subsample=None,
     fit used, rather than a second implementation of it, so a panel here and
     the ellipse on top of it are measurements of the same array.
     """
+    import h5py
+
     from realm_tools.place_cell_lib import channels as ch
     from realm_tools.place_cell_lib.place_cells import VisualPlaceCellEnsemble
+
+    # REFUSE AN ENSEMBLE FITTED ON ANOTHER ARENA, before anything slow. save() records the arena
+    # in the h5; load() drops it, so read it here. Without this the only
+    # check is the feature width, which two arenas of the same channel set
+    # pass identically: the job then computes one arena's cells against
+    # another arena's dataset and draws a sheet that looks entirely normal.
+    # That happened, from a `find -newer | head -1` picking the wrong .h5
+    # out of two fits running at once.
+    with h5py.File(ensemble_path, 'r') as _h5:
+        fitted_on = _h5.attrs.get('maze')
+    if fitted_on is not None and str(fitted_on) != arena:
+        raise SystemExit(
+            f'ERROR: {ensemble_path} was fitted on {fitted_on!s}, not on '
+            f'{arena}.\n  Its cells and this arena\'s dataset do not belong '
+            f'together, and nothing downstream would notice.\n'
+            f'  Pass --ensemble for {arena}, or --arena {fitted_on!s}.')
 
     data_path = f'{REPO}/data/vpce/collect_data/{arena}.h5'
     if not os.path.exists(data_path):
@@ -140,7 +158,9 @@ def response_maps(arena, ensemble_path, use_gpu=True, subsample=None,
 
     ens = VisualPlaceCellEnsemble.load(ensemble_path)
     print(f'ensemble : {ens.n_cells} cells, {ens.feature_dim} features, '
-          f'channels {",".join(ens.channels)}', flush=True)
+          f'channels {",".join(ens.channels)}'
+          + (f', fitted on {fitted_on!s}' if fitted_on is not None else ''),
+          flush=True)
 
     t0 = time.time()
     blocks, xy = ch.load_channel_blocks(

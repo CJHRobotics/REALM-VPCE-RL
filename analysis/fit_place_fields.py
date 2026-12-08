@@ -435,6 +435,12 @@ def main():
               f'the fitted data -- dead inputs for an agent')
 
     print(f'\n  ensemble -> {out_path}')
+    # A line for the job script to read, so it never has to reconstruct this
+    # path from the arena. --channels and --out both move it, and two fits
+    # running at once put two new .h5 files in the directory inside the same
+    # minute, which is how a `find -newer | head -1` drew one arena's cells
+    # against another arena's dataset.
+    print(f'ENSEMBLE_PATH={out_path}')
     print(f'  bank     -> {bank_path}')
 
     # --------------------------------------------------------------- figures
