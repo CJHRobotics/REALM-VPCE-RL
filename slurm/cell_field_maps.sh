@@ -7,15 +7,21 @@
 # whose ellipse sits in one place and whose response has a second region on
 # the far side shows it here and nowhere else.
 #
-# WRITES A FILE, SENDS NOTHING. The sheet lands in
-# analysis/figures/cell_field_maps/ and stays there; the job prints the scp
-# line to fetch it. No mail, which is also why there is no --mail-type in
-# the header: add one back if a job-ended notification is wanted.
+# Two outputs: a sheet 10 panels wide, and an HTML viewer (a page plus the
+# sprite PNG it slices) that shows every panel at once and expands one on a
+# click, with previous and next, sorting by how far the response spreads,
+# and a filter to the cells over the Rule 9 effective ceiling.
+#
+# WRITES FILES, SENDS NOTHING. They land in analysis/figures/cell_field_maps/
+# and stay there; the job prints the scp line. No mail, which is also why
+# there is no --mail-type in the header: add one back if a job-ended
+# notification is wanted.
 #
 # Usage:
 #   sbatch slurm/cell_field_maps.sh circ_lm10_r10_o10
 #   sbatch slurm/cell_field_maps.sh circ_lm10_r10_o10_tex
 #   sbatch slurm/cell_field_maps.sh circ_lm10_r10_o10 --cells 0-99
+#   sbatch slurm/cell_field_maps.sh circ_lm10_r10_o10 --html-embed
 #   sbatch slurm/cell_field_maps.sh circ_lm10_r10_o10 --per-page 256
 #
 # Everything after the arena name goes straight to cell_field_maps.py.
@@ -120,10 +126,11 @@ echo
 echo "Finished : $(date -Is)  (exit ${STATUS}, ${ELAPSED}s)"
 echo
 echo "--- produced ---"
-ls -lh "$OUT_DIR"/"${ARENA}"_cell_field_maps*.png 2>/dev/null \
+ls -lh "$OUT_DIR"/"${ARENA}"_cell_field_maps* 2>/dev/null \
     || echo "(nothing - see the log above)"
 echo
-echo "--- fetch it ---"
-echo "scp '$(whoami)@$(hostname -f 2>/dev/null || hostname):$REPO_DIR/$OUT_DIR/${ARENA}_cell_field_maps*.png' ."
+echo "--- fetch them ---"
+echo "scp '$(whoami)@$(hostname -f 2>/dev/null || hostname):$REPO_DIR/$OUT_DIR/${ARENA}_cell_field_maps*' ."
+echo "then open ${ARENA}_cell_field_maps.html"
 
 exit "$STATUS"

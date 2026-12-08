@@ -21,12 +21,19 @@ Each panel is scaled to its OWN peak. The panels are about the shape of a
 cell's map, not about which cell is loudest, and a common scale would flatten
 every tight cell into one dark square.
 
-Needs the collected dataset, so it runs on the cluster. The sheet is
+Two outputs. A sheet 10 panels wide and as many rows as that needs, for
+reading straight through, and an HTML viewer: every panel at once, fitted
+to the window, click one to expand it with previous and next, sorted by
+cell number or by how far the response spreads, and filtered to the cells
+over the Rule 9 effective ceiling. The viewer is a page plus one sprite
+PNG that it slices, so it is two files to copy; --html-embed makes it one.
+
+Needs the collected dataset, so it runs on the cluster. Everything is
 written to analysis/figures/cell_field_maps/ and left there to be copied:
 
     sbatch slurm/cell_field_maps.sh circ_lm10_r10_o10
     sbatch slurm/cell_field_maps.sh circ_lm10_r10_o10_tex
-    scp gaivi:<repo>/analysis/figures/cell_field_maps/'*.png' .
+    scp gaivi:<repo>/analysis/figures/cell_field_maps/'circ*' .
 
 Locally, --demo draws one panel from the arena's real geometry and a real
 cell's real ellipse over a FABRICATED response, so the layout can be
@@ -36,6 +43,8 @@ reviewed without the 7 GB feature matrix. Nothing in demo mode is measured.
 """
 
 import argparse
+import base64
+import json
 import math
 import os
 import sys
@@ -55,6 +64,8 @@ import matplotlib.pyplot as plt                                # noqa: E402
 from matplotlib.patches import Ellipse                         # noqa: E402
 
 from realm_tools.place_cell_lib import rules as R              # noqa: E402
+from realm_tools.place_cell_lib.field_bank import per_cell     # noqa: E402
+from realm_tools.place_cell_lib.rules import LN2               # noqa: E402
 from realm_tools.simulation_lib.arena_paths import arena_xml    # noqa: E402
 
 # The one overlay: the ellipse the fit drew, exactly as the rest of the
@@ -112,7 +123,7 @@ def draw_cell(ax, m2d, G, lobes, cell_index, cmap='magma', gamma=0.5):
 
 def response_maps(arena, ensemble_path, use_gpu=True, subsample=None,
                   seed=0):
-    """(maps, G, n_locations): per-bin peak response, one row per cell.
+    """(maps, G, n_locations, area_eff, ceiling): one row per cell.
 
     Binning goes through the same `_grid_setup` / `environment_readout` the
     fit used, rather than a second implementation of it, so a panel here and
@@ -208,7 +219,7 @@ def response_maps(arena, ensemble_path, use_gpu=True, subsample=None,
     maps = np.stack([R._fill_empty_bins(resp[k].reshape(G['gx'], G['gy']),
                                         occupied, G['in_env'])
                      for k in range(len(resp))])
-    return maps, G, len(xy)
+    return maps, G, len(xy), area_eff, ceiling
 
 
 # -------------------------------------------------------------------- demo
@@ -251,6 +262,221 @@ def demo_maps(arena, bank, cell):
                           / (2 * 1.6 ** 2)))
     pedestal = 0.14 * np.exp(-((GX - 2.0) ** 2 + (GY + 1.0) ** 2) / (2 * 7.0 ** 2))
     return np.clip(main + far + pedestal, 0, None), G, lobes
+
+
+# ------------------------------------------------------------- the viewer
+
+def render_sprite(maps, G, bank, cells, out, tile_px, cols, gamma=0.5):
+    """One PNG of uniform, gap-free tiles, for the HTML to slice.
+
+    Separate from `render` because the two have incompatible jobs. The sheet
+    is for reading on paper and puts the cell number in a matplotlib title,
+    which means padding, which means the tile pitch is not the tile. The
+    sprite must be sliceable by CSS, so every tile is exactly tile_px square
+    with no margin and no text, and the number is drawn by the page.
+    """
+    rows = int(math.ceil(len(cells) / cols))
+    dpi = 100.0
+    fig, axes = plt.subplots(rows, cols, squeeze=False,
+                             figsize=(cols * tile_px / dpi,
+                                      rows * tile_px / dpi))
+    fig.subplots_adjust(left=0, right=1, bottom=0, top=1, wspace=0, hspace=0)
+    by_cell = {c: g for c, g in bank.groupby('cell_index')}
+    empty = bank.iloc[[]]
+    for ax in axes.ravel():
+        ax.axis('off')
+        ax.set_facecolor('white')
+    for n, c in enumerate(cells):
+        ax = axes[n // cols][n % cols]
+        ax.axis('on')
+        draw_cell(ax, maps[n], G, by_cell.get(int(c), empty), c, gamma=gamma)
+        ax.set_title('')
+    # Transparent, not white. The tile is square and the arena is a disc, so
+    # a white tile puts white corners around every panel, which against the
+    # viewer's dark background reads as part of the figure.
+    fig.savefig(out, dpi=dpi, transparent=True)
+    plt.close(fig)
+    return out, rows
+
+
+def cell_facts(bank, cells, area_eff=None, env_area=None):
+    """Per cell, what the viewer shows under the expanded panel."""
+    per = per_cell(bank)
+    out = []
+    for c in cells:
+        r = per.iloc[int(c)]
+        d = dict(cell=int(c), scale=int(r['scale']),
+                 lobes=int(r.get('n_lobes', 1)),
+                 r_env=round(float(r['radius_env_m']), 2),
+                 a_env=round(float(r['area_env_m2']), 2))
+        # area_eff_m2 is in banks written after the effective size measure
+        # landed; computed fresh here for the ones written before it.
+        a_eff = (float(area_eff[int(c)]) if area_eff is not None
+                 else float(r['area_eff_m2']) if 'area_eff_m2' in per.columns
+                 else None)
+        if a_eff is not None:
+            d['a_eff'] = round(a_eff, 1)
+            d['spread'] = round(a_eff * LN2 / max(d['a_env'], 1e-9), 1)
+        out.append(d)
+    return out
+
+
+def write_html(out, sprite_name, facts, tile_px, cols, arena, n_loc,
+               ceiling=None, embed=None):
+    """A self-contained page: the grid, click to expand, prev and next.
+
+    The sprite is sliced by CSS rather than cut into 1000 files, so this is
+    two files to copy, or one with --html-embed.
+    """
+    rows = int(math.ceil(len(facts) / cols))
+    img = (f'data:image/png;base64,{embed}' if embed else sprite_name)
+    head = (f'{arena}: {len(facts)} cells, response over {n_loc} collected '
+            f'locations, with the fitted ellipse')
+    body = json.dumps(facts, separators=(',', ':'))
+    html = f"""<!DOCTYPE html>
+<meta charset="utf-8">
+<title>{arena} cell field maps</title>
+<style>
+ :root {{ --tile: 110px; }}
+ body {{ margin:0; background:#111; color:#ddd;
+        font:13px/1.45 ui-sans-serif,system-ui,sans-serif; }}
+ header {{ position:sticky; top:0; z-index:5; background:#191919;
+          border-bottom:1px solid #333; padding:10px 14px;
+          display:flex; gap:14px; align-items:center; flex-wrap:wrap; }}
+ header b {{ font-weight:600; color:#fff; }}
+ label {{ color:#9a9a9a; }}
+ select,input {{ background:#222; color:#ddd; border:1px solid #3a3a3a;
+                border-radius:4px; padding:3px 6px; font:inherit; }}
+ #grid {{ display:grid; gap:6px; padding:12px;
+         grid-template-columns:repeat(auto-fill,minmax(var(--tile),1fr)); }}
+ .t {{ cursor:pointer; border-radius:3px; overflow:hidden; background:#000;
+      border:1px solid #2a2a2a; }}
+ .t:hover {{ border-color:#00e5ff; }}
+ .t .im {{ width:100%; aspect-ratio:1; background-image:url("{img}");
+          background-repeat:no-repeat;
+          background-size:{cols * 100}% {rows * 100}%; }}
+ .t .n {{ text-align:center; font-size:11px; padding:1px 0 2px;
+         color:#9a9a9a; }}
+ .t.hot .n {{ color:#ffb74d; }}
+ #over {{ position:fixed; inset:0; background:rgba(0,0,0,.93); display:none;
+         flex-direction:column; align-items:center; justify-content:center;
+         z-index:10; }}
+ #over.on {{ display:flex; }}
+ /* Capped, not just a share of the window. The sprite tile is tile_px
+    square, so on a large screen an uncapped panel is a 5x upscale and the
+    ellipse turns to a smudge. 760 px holds it to about 4x at the default
+    190; --tile-px 280 is the knob if that is not sharp enough. */
+ #big {{ width:min(74vh,74vw,760px); aspect-ratio:1; background-repeat:no-repeat;
+        background-image:url("{img}");
+        background-size:{cols * 100}% {rows * 100}%; }}
+ #cap {{ margin-top:10px; text-align:center; }}
+ #cap .h {{ font-size:19px; color:#fff; }}
+ #cap .s {{ color:#9a9a9a; margin-top:3px; }}
+ .btn {{ background:#242424; color:#ddd; border:1px solid #3a3a3a;
+        border-radius:5px; padding:6px 13px; cursor:pointer; font:inherit; }}
+ .btn:hover {{ border-color:#00e5ff; }}
+ #nav {{ margin-top:12px; display:flex; gap:10px; }}
+</style>
+<header>
+  <b>{head}</b>
+  <span><label>sort</label>
+    <select id="sort">
+      <option value="cell">cell number</option>
+      <option value="a_eff">effective area, largest first</option>
+      <option value="spread">spread vs its ellipse</option>
+      <option value="a_env">ellipse area, largest first</option>
+    </select></span>
+  <span><label>only</label>
+    <select id="filt">
+      <option value="all">every cell</option>
+      <option value="hot">over the Rule 9 effective ceiling</option>
+      <option value="multi">more than one lobe</option>
+    </select></span>
+  <span><label>size</label>
+    <input id="zoom" type="range" min="60" max="300" value="110"></span>
+  <span id="count"></span>
+</header>
+<div id="grid"></div>
+<div id="over">
+  <div id="big"></div>
+  <div id="cap"><div class="h"></div><div class="s"></div></div>
+  <div id="nav">
+    <button class="btn" id="prev">&#8592; previous</button>
+    <button class="btn" id="close">close</button>
+    <button class="btn" id="next">next &#8594;</button>
+  </div>
+</div>
+<script>
+const F = {body};
+const COLS = {cols}, ROWS = {rows}, CEIL = {('null' if ceiling is None
+                                             else f'{ceiling:.4f}')};
+const POS = new Map(F.map((f,i)=>[f.cell,i]));   // sprite slot, fixed
+// One tile in a COLS x ROWS sheet: percentage positioning puts slot k at
+// k/(n-1) of the travel, not at k/n, which is the classic sprite mistake.
+function at(el, slot){{
+  const r = Math.floor(slot/COLS), c = slot%COLS;
+  el.style.backgroundPosition =
+    (COLS>1 ? (c*100/(COLS-1)) : 0)+'% '+(ROWS>1 ? (r*100/(ROWS-1)) : 0)+'%';
+}}
+const hot = f => CEIL!==null && f.a_eff!==undefined && f.a_eff > CEIL;
+function stats(f){{
+  const b = ['scale '+f.scale, f.lobes>1 ? f.lobes+' lobes' : '1 lobe',
+             'ellipse '+f.a_env+' m2 (r '+f.r_env+' m)'];
+  if (f.a_eff!==undefined) b.push('effective '+f.a_eff+' m2',
+                                  'spread x'+f.spread);
+  return b.join('  ·  ');
+}}
+let view = F.slice(), cur = 0;
+const grid = document.getElementById('grid');
+function draw(){{
+  const k = document.getElementById('sort').value;
+  const only = document.getElementById('filt').value;
+  view = F.filter(f => only==='all' || (only==='hot' ? hot(f) : f.lobes>1));
+  view.sort(k==='cell' ? (a,b)=>a.cell-b.cell
+                       : (a,b)=>(b[k]??-1)-(a[k]??-1));
+  grid.replaceChildren(...view.map((f,i)=>{{
+    const d = document.createElement('div');
+    d.className = 't' + (hot(f) ? ' hot' : '');
+    d.innerHTML = '<div class="im"></div><div class="n">'+f.cell+'</div>';
+    at(d.firstChild, POS.get(f.cell));
+    d.onclick = () => open_(i);
+    return d;
+  }}));
+  document.getElementById('count').textContent =
+    view.length + ' of ' + F.length + ' shown';
+}}
+const over = document.getElementById('over');
+function open_(i){{
+  if (!view.length) return;
+  cur = (i + view.length) % view.length;
+  const f = view[cur];
+  at(document.getElementById('big'), POS.get(f.cell));
+  document.querySelector('#cap .h').textContent =
+    'cell ' + f.cell + '   (' + (cur+1) + ' of ' + view.length + ')';
+  document.querySelector('#cap .s').textContent = stats(f);
+  over.classList.add('on');
+}}
+const shut = () => over.classList.remove('on');
+document.getElementById('next').onclick  = e => {{e.stopPropagation(); open_(cur+1);}};
+document.getElementById('prev').onclick  = e => {{e.stopPropagation(); open_(cur-1);}};
+document.getElementById('close').onclick = e => {{e.stopPropagation(); shut();}};
+over.onclick = e => {{ if (e.target === over) shut(); }};
+document.onkeydown = e => {{
+  if (!over.classList.contains('on')) return;
+  if (e.key==='ArrowRight') open_(cur+1);
+  else if (e.key==='ArrowLeft') open_(cur-1);
+  else if (e.key==='Escape') shut();
+}};
+document.getElementById('sort').onchange = draw;
+document.getElementById('filt').onchange = draw;
+document.getElementById('zoom').oninput = e =>
+  document.documentElement.style.setProperty('--tile', e.target.value+'px');
+draw();
+</script>
+"""
+    with open(out, 'w') as f:
+        f.write(html)
+    return out
 
 
 # -------------------------------------------------------------------- main
@@ -299,7 +525,15 @@ def render(maps, G, bank, cells, out, cols, panel, dpi, title, gamma=0.5):
         fig.suptitle(title, va='top', y=1.0 - 0.14 / h,
                      fontsize=float(np.clip(width_pt / (0.62 * len(title)),
                                             7.0, 22.0)))
-    fig.savefig(out, dpi=dpi, facecolor='white')
+    # Hard cap on the long side. At 10 columns, 1014 cells is 102 rows and
+    # 117 inches, which at dpi 140 is 16,422 px -- just past the 16,384 px
+    # limit several viewers and GPUs stop at, and the failure is the image
+    # refusing to open rather than anything legible in the log.
+    dpi_eff = min(dpi, int(16000 / max(cols * panel, h)))
+    if dpi_eff < dpi:
+        print(f'  dpi {dpi} -> {dpi_eff}: {cols * panel:.0f} x {h:.0f} in '
+              f'would exceed 16,000 px on the long side', flush=True)
+    fig.savefig(out, dpi=dpi_eff, facecolor='white')
     plt.close(fig)
     return out
 
@@ -319,8 +553,19 @@ def main():
                     help='split into pages of this many cells. Default 0, '
                          'one figure for every cell, which at ~1000 cells is '
                          'a ~37 inch PNG; 256 gives four smaller pages')
-    ap.add_argument('--cols', type=int, default=None,
-                    help='columns per page. Default: about square')
+    ap.add_argument('--cols', type=int, default=10,
+                    help='columns per page (default 10, as many rows as that '
+                         'needs). The long side is capped at 16,000 px, '
+                         'which lowers --dpi if it has to')
+    ap.add_argument('--no-html', action='store_true',
+                    help='skip the viewer and write only the sheet')
+    ap.add_argument('--html-embed', action='store_true',
+                    help='inline the sprite in the page, so the viewer is a '
+                         'single file to copy instead of two. About a third '
+                         'larger')
+    ap.add_argument('--tile-px', type=int, default=190,
+                    help='sprite tile size (default 190). Larger is a '
+                         'sharper expanded view and a bigger PNG')
     ap.add_argument('--panel', type=float, default=1.15,
                     help='inches per panel (default 1.15)')
     ap.add_argument('--dpi', type=int, default=140)
@@ -360,7 +605,7 @@ def main():
               f'{len(lobes)} lobe(s)\n  -> {out}')
         return 0
 
-    maps, G, n_loc = response_maps(
+    maps, G, n_loc, area_eff, ceiling = response_maps(
         args.arena, ens_path, use_gpu=not args.no_gpu,
         subsample=args.subsample)
     cells = parse_cells(args.cells, len(maps))
@@ -381,6 +626,33 @@ def main():
                args.dpi, title, gamma=args.gamma)
         print(f'  page {p+1}: {len(page)} cells, {cols} cols  '
               f'({os.path.getsize(out)/1e6:.1f} MB)  -> {out}', flush=True)
+
+    if not args.no_html:
+        # Square-ish sprite rather than the sheet's 10 columns: the sheet is
+        # 102 rows tall at 1014 cells, and a 190 px tile would make it
+        # 19,000 px, past what a browser will decode.
+        scols = int(math.ceil(math.sqrt(len(cells))))
+        sprite = f'{out_dir}/{args.arena}_cell_field_maps_sprite.png'
+        render_sprite(maps[cells], G, bank, cells, sprite, args.tile_px,
+                      scols, gamma=args.gamma)
+        embed = None
+        if args.html_embed:
+            with open(sprite, 'rb') as f:
+                embed = base64.b64encode(f.read()).decode('ascii')
+        html = write_html(
+            f'{out_dir}/{args.arena}_cell_field_maps.html',
+            os.path.basename(sprite),
+            cell_facts(bank, cells, area_eff=area_eff), args.tile_px, scols,
+            args.arena, n_loc, ceiling=ceiling, embed=embed)
+        print(f'  sprite: {scols} x {int(math.ceil(len(cells)/scols))} tiles '
+              f'of {args.tile_px} px  ({os.path.getsize(sprite)/1e6:.1f} MB)'
+              f'  -> {sprite}', flush=True)
+        print(f'  viewer: {os.path.getsize(html)/1e6:.1f} MB  -> {html}',
+              flush=True)
+        if args.html_embed:
+            print('    one file, the sprite is inside it', flush=True)
+        else:
+            print('    copy BOTH files, side by side', flush=True)
     return 0
 
 

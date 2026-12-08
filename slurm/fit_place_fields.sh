@@ -17,9 +17,10 @@
 #       --size-measure effective        # reject cells spread over the arena
 #
 # The job also renders one panel per cell, its response over the arena with
-# its fitted ellipse, and mails that as its own message (CELL_MAPS=0 to skip,
-# CELL_MAPS_ARGS for extra flags). Separate because send_email's attachment
-# budget is a total and the sheet is most of it.
+# its fitted ellipse: a sheet 10 panels wide, and an HTML viewer beside it
+# that shows every panel at once and expands one on a click. Those are left
+# on disk to be copied, not mailed; the job prints the scp line.
+# CELL_MAPS=0 skips them, CELL_MAPS_ARGS passes flags.
 #
 # Everything after the arena name goes straight to fit_place_fields.py, so a
 # configuration can be swept without editing this script.
@@ -253,19 +254,19 @@ PYMAIL
 # over it. Rendered here because the dataset and the ensemble are both in
 # hand; skipped with CELL_MAPS=0, and extra flags go in CELL_MAPS_ARGS.
 #
-# MAILED SEPARATELY, and that is not a style choice. send_email's budget is
-# a TOTAL across attachments, and the sheet alone is ~15 MB against an 18
-# MiB budget, so attaching it to the mail above would push the bank summary
-# and the projection figures out of it, each with one line in the log. In
-# its own message it can fail without taking them with it. Over the budget
-# it goes out as pages, one message each; the single sheet stays on disk.
+# NOT MAILED. The sheet is ~15 MB against send_email's 18 MiB budget, which
+# is a TOTAL across attachments, so mailing it would push the bank summary
+# and the projection figures out of the report above. Splitting it into
+# pages to fit was worse to receive than the thing it was working around.
+# It is left on disk with the scp line printed, and the viewer beside it.
 if [[ "${CELL_MAPS:-1}" == "1" && $STATUS -eq 0 ]]; then
     MAPS_DIR="analysis/figures/cell_field_maps"
     mkdir -p "$MAPS_DIR"
-    # Clear this arena's previous sheet and pages, or the find below would
-    # mail a mixture of the two runs. The glob carries the arena prefix, so
-    # circ_lm10_r10_o10 does not touch circ_lm10_r10_o10_tex.
-    rm -f "$MAPS_DIR/${ARENA}_cell_field_maps"*.png
+    # Clear this arena's previous output so a half-finished rerun cannot
+    # leave a sheet from one fit beside a viewer from another. The glob
+    # carries the arena prefix, so circ_lm10_r10_o10 does not touch
+    # circ_lm10_r10_o10_tex.
+    rm -f "$MAPS_DIR/${ARENA}_cell_field_maps"*
     echo
     echo "--- per-cell response sheet ---"
     set +e
@@ -273,60 +274,14 @@ if [[ "${CELL_MAPS:-1}" == "1" && $STATUS -eq 0 ]]; then
         ${CELL_MAPS_ARGS:-}
     MAPS_STATUS=$?
     set -e
-
-    SHEET="$MAPS_DIR/${ARENA}_cell_field_maps.png"
-    MAPS=()
-    if [[ $MAPS_STATUS -eq 0 && -f "$SHEET" ]]; then
-        BUDGET=$("$PYTHON_BIN" -c 'import sys; sys.path.insert(0, ".")
-from realm_tools.experiment_lib.reporting import DEFAULT_MAX_ATTACHMENT_BYTES as L
-print(L)')
-        if (( $(wc -c < "$SHEET") > BUDGET )); then
-            echo "The sheet is over the $BUDGET-byte mail budget; rendering pages."
-            set +e
-            "$PYTHON_BIN" analysis/cell_field_maps.py --arena "$ARENA" \
-                --per-page 256 ${CELL_MAPS_ARGS:-}
-            set -e
-            while IFS= read -r f; do
-                [[ -n "$f" ]] && MAPS+=("$f")
-            done < <(find "$MAPS_DIR" -name "${ARENA}_cell_field_maps_p*.png" | sort)
-        fi
-        ((${#MAPS[@]})) || MAPS=("$SHEET")
-        ls -lh "${MAPS[@]}"
-        echo "scp '$(whoami)@$(hostname -f 2>/dev/null || hostname):$REPO_DIR/$SHEET' ."
+    if [[ $MAPS_STATUS -eq 0 ]]; then
+        ls -lh "$MAPS_DIR/${ARENA}_cell_field_maps"* 2>/dev/null || true
+        echo
+        echo "--- fetch them ---"
+        echo "scp '$(whoami)@$(hostname -f 2>/dev/null || hostname):$REPO_DIR/$MAPS_DIR/${ARENA}_cell_field_maps*' ."
+        echo "then open ${ARENA}_cell_field_maps.html"
     else
         echo "(the sheet was not produced, exit $MAPS_STATUS - see above)"
-    fi
-
-    if ((${#MAPS[@]})) && [[ -n "${EMAIL_TO:-}" ]]; then
-        "$PYTHON_BIN" - "$ARENA" "${MAPS[@]}" <<'PYMAPS'
-import os
-import sys
-
-sys.path.insert(0, os.getcwd())
-from realm_tools.experiment_lib.reporting import send_email
-
-arena, paths = sys.argv[1], sys.argv[2:]
-n = len(paths)
-for i, path in enumerate(paths, 1):
-    part = '' if n == 1 else f' ({i} of {n})'
-    send_email(
-        subject=f'[REALM-VPCE-RL] cell field maps - {arena}{part}',
-        body='\n'.join([
-            f'cell field maps | arena = {arena}',
-            f'  {os.path.basename(path)}  '
-            f'({os.path.getsize(path) / 1e6:.1f} MB)',
-            '',
-            "One panel per cell: the cell's response at every collected",
-            'location, binned to the floor as the fit binned it, with the',
-            'fitted ellipse on top and the cell number as the title.',
-            '',
-            'A cell bright over most of the arena with a small ellipse is',
-            'spread rather than placed. area_eff_m2 in the bank is that',
-            "spread as an area, and SIZE_MEASURE='effective' is the fit",
-            'rejecting it; see AREA_EFF_NOTE in rules.py.',
-        ]),
-        attachments=[path])
-PYMAPS
     fi
 fi
 
