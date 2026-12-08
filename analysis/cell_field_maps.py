@@ -585,10 +585,18 @@ def main():
     ap.add_argument('--demo-cell', type=int, default=None)
     args = ap.parse_args()
 
+    # The bank follows the ENSEMBLE, not the arena. fit_place_fields.py
+    # derives it the same way, and --out puts a second library beside the
+    # default one for the same arena: defaulting the bank off the arena
+    # would then read one fit's geometry against another fit's cells, in
+    # the right dtypes and a plausible range, with nothing to notice it.
     stem = f'{REPO}/data/vpce/place_fields/{args.arena}_visual'
     ens_path = args.ensemble or f'{stem}.h5'
-    bank_path = args.bank or f'{stem}_bank.csv'
+    bank_path = args.bank or ens_path.replace('.h5', '_bank.csv')
     bank = pd.read_csv(bank_path)
+    # Output names follow the ensemble too, so two libraries for one arena
+    # do not overwrite each other's sheets.
+    name = os.path.splitext(os.path.basename(ens_path))[0]
     out_dir = args.out_dir or f'{REPO}/analysis/figures/cell_field_maps'
     os.makedirs(out_dir, exist_ok=True)
 
@@ -599,7 +607,7 @@ def main():
         fig, ax = plt.subplots(figsize=(args.panel * 3, args.panel * 3))
         draw_cell(ax, m2d, G, lobes, cell, gamma=args.gamma)
         ax.set_title(str(cell), fontsize=7 * 3, pad=6)
-        out = f'{out_dir}/{args.arena}_demo_cell{cell}.png'
+        out = f'{out_dir}/{name}_demo_cell{cell}.png'
         fig.savefig(out, dpi=args.dpi * 2, facecolor='white',
                     bbox_inches='tight')
         plt.close(fig)
@@ -619,7 +627,7 @@ def main():
     for p, page in enumerate(pages):
         cols = args.cols or int(math.ceil(math.sqrt(len(page))))
         suffix = '' if len(pages) == 1 else f'_p{p+1}of{len(pages)}'
-        out = f'{out_dir}/{args.arena}_cell_field_maps{suffix}.png'
+        out = f'{out_dir}/{name}_cell_field_maps{suffix}.png'
         title = (f'{args.arena}: measured response per cell over '
                  f'{n_loc} collected locations, with the fitted ellipse'
                  + (f'   (cells {page[0]}-{page[-1]})' if len(pages) > 1
@@ -634,7 +642,7 @@ def main():
         # 102 rows tall at 1014 cells, and a 190 px tile would make it
         # 19,000 px, past what a browser will decode.
         scols = int(math.ceil(math.sqrt(len(cells))))
-        sprite = f'{out_dir}/{args.arena}_cell_field_maps_sprite.png'
+        sprite = f'{out_dir}/{name}_cell_field_maps_sprite.png'
         render_sprite(maps[cells], G, bank, cells, sprite, args.tile_px,
                       scols, gamma=args.gamma)
         embed = None
@@ -642,7 +650,7 @@ def main():
             with open(sprite, 'rb') as f:
                 embed = base64.b64encode(f.read()).decode('ascii')
         html = write_html(
-            f'{out_dir}/{args.arena}_cell_field_maps.html',
+            f'{out_dir}/{name}_cell_field_maps.html',
             os.path.basename(sprite),
             cell_facts(bank, cells, area_eff=area_eff), args.tile_px, scols,
             args.arena, n_loc, embed=embed)

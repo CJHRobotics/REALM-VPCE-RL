@@ -126,11 +126,11 @@ echo
 echo "Finished : $(date -Is)  (exit ${STATUS}, ${ELAPSED}s)"
 echo
 echo "--- produced ---"
-ls -lh "$OUT_DIR"/"${ARENA}"_cell_field_maps* 2>/dev/null \
+ls -lh "$OUT_DIR"/"${ARENA}"*cell_field_maps* 2>/dev/null \
     || echo "(nothing - see the log above)"
 echo
 echo "--- fetch them ---"
-echo "scp '$(whoami)@$(hostname -f 2>/dev/null || hostname):$REPO_DIR/$OUT_DIR/${ARENA}_cell_field_maps*' ."
-echo "then open ${ARENA}_cell_field_maps.html"
+echo "scp '$(whoami)@$(hostname -f 2>/dev/null || hostname):$REPO_DIR/$OUT_DIR/${ARENA}*cell_field_maps*' ."
+echo "then open the .html"
 
 exit "$STATUS"

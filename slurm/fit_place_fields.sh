@@ -262,26 +262,35 @@ PYMAIL
 if [[ "${CELL_MAPS:-1}" == "1" && $STATUS -eq 0 ]]; then
     MAPS_DIR="analysis/figures/cell_field_maps"
     mkdir -p "$MAPS_DIR"
-    # Clear this arena's previous output so a half-finished rerun cannot
-    # leave a sheet from one fit beside a viewer from another. The glob
-    # carries the arena prefix, so circ_lm10_r10_o10 does not touch
-    # circ_lm10_r10_o10_tex.
-    rm -f "$MAPS_DIR/${ARENA}_cell_field_maps"*
     echo
     echo "--- per-cell response sheet ---"
-    set +e
-    "$PYTHON_BIN" analysis/cell_field_maps.py --arena "$ARENA" \
-        ${CELL_MAPS_ARGS:-}
-    MAPS_STATUS=$?
-    set -e
-    if [[ $MAPS_STATUS -eq 0 ]]; then
-        ls -lh "$MAPS_DIR/${ARENA}_cell_field_maps"* 2>/dev/null || true
-        echo
-        echo "--- fetch them ---"
-        echo "scp '$(whoami)@$(hostname -f 2>/dev/null || hostname):$REPO_DIR/$MAPS_DIR/${ARENA}_cell_field_maps*' ."
-        echo "then open ${ARENA}_cell_field_maps.html"
+    # The ensemble THIS run wrote, found by mtime, not rebuilt from $ARENA.
+    # --channels and --out both move it, and reconstructing the name here
+    # would quietly draw the new fit's sheet from the old fit's ensemble:
+    # same arena, same dtypes, different cells.
+    NEW_ENS="$(find data/vpce/place_fields -name '*.h5' -newer "$T_MARK" \
+                 2>/dev/null | head -1)"
+    if [[ -z "$NEW_ENS" ]]; then
+        echo "(no ensemble from this run, so no sheet)"
     else
-        echo "(the sheet was not produced, exit $MAPS_STATUS - see above)"
+        MAPS_NAME="$(basename "${NEW_ENS%.h5}")"
+        # Clear this library's previous output, so a half-finished rerun
+        # cannot leave a sheet from one fit beside a viewer from another.
+        rm -f "$MAPS_DIR/${MAPS_NAME}_cell_field_maps"*
+        set +e
+        "$PYTHON_BIN" analysis/cell_field_maps.py --arena "$ARENA" \
+            --ensemble "$NEW_ENS" ${CELL_MAPS_ARGS:-}
+        MAPS_STATUS=$?
+        set -e
+        if [[ $MAPS_STATUS -eq 0 ]]; then
+            ls -lh "$MAPS_DIR/${MAPS_NAME}_cell_field_maps"* 2>/dev/null || true
+            echo
+            echo "--- fetch them ---"
+            echo "scp '$(whoami)@$(hostname -f 2>/dev/null || hostname):$REPO_DIR/$MAPS_DIR/${MAPS_NAME}_cell_field_maps*' ."
+            echo "then open ${MAPS_NAME}_cell_field_maps.html"
+        else
+            echo "(the sheet was not produced, exit $MAPS_STATUS - see above)"
+        fi
     fi
 fi
 
