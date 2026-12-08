@@ -24,9 +24,9 @@ every tight cell into one dark square.
 Two outputs. A sheet 10 panels wide and as many rows as that needs, for
 reading straight through, and an HTML viewer: every panel at once, fitted
 to the window, click one to expand it with previous and next, sorted by
-cell number or by how far the response spreads, and filtered to the cells
-over the Rule 9 effective ceiling. The viewer is a page plus one sprite
-PNG that it slices, so it is two files to copy; --html-embed makes it one.
+cell number or by how far the response spreads, and filtered to the
+multifield cells. The viewer is a page plus one sprite PNG that it slices,
+so it is two files to copy; --html-embed makes it one.
 
 Needs the collected dataset, so it runs on the cluster. Everything is
 written to analysis/figures/cell_field_maps/ and left there to be copied:
@@ -322,11 +322,17 @@ def cell_facts(bank, cells, area_eff=None, env_area=None):
 
 
 def write_html(out, sprite_name, facts, tile_px, cols, arena, n_loc,
-               ceiling=None, embed=None):
+               embed=None):
     """A self-contained page: the grid, click to expand, prev and next.
 
     The sprite is sliced by CSS rather than cut into 1000 files, so this is
     two files to copy, or one with --html-embed.
+
+    area_eff is shown and can be sorted on, but nothing here marks a cell as
+    over the Rule 9 effective ceiling. Where that line falls is the fit's
+    decision and it is reported in the fit's log; a viewer that drew it
+    would be asserting a threshold in a picture meant for looking at what
+    is there.
     """
     rows = int(math.ceil(len(facts) / cols))
     img = (f'data:image/png;base64,{embed}' if embed else sprite_name)
@@ -357,7 +363,6 @@ def write_html(out, sprite_name, facts, tile_px, cols, arena, n_loc,
           background-size:{cols * 100}% {rows * 100}%; }}
  .t .n {{ text-align:center; font-size:11px; padding:1px 0 2px;
          color:#9a9a9a; }}
- .t.hot .n {{ color:#ffb74d; }}
  #over {{ position:fixed; inset:0; background:rgba(0,0,0,.93); display:none;
          flex-direction:column; align-items:center; justify-content:center;
          z-index:10; }}
@@ -389,8 +394,7 @@ def write_html(out, sprite_name, facts, tile_px, cols, arena, n_loc,
   <span><label>only</label>
     <select id="filt">
       <option value="all">every cell</option>
-      <option value="hot">over the Rule 9 effective ceiling</option>
-      <option value="multi">more than one lobe</option>
+      <option value="multi">multifield</option>
     </select></span>
   <span><label>size</label>
     <input id="zoom" type="range" min="60" max="300" value="110"></span>
@@ -408,8 +412,7 @@ def write_html(out, sprite_name, facts, tile_px, cols, arena, n_loc,
 </div>
 <script>
 const F = {body};
-const COLS = {cols}, ROWS = {rows}, CEIL = {('null' if ceiling is None
-                                             else f'{ceiling:.4f}')};
+const COLS = {cols}, ROWS = {rows};
 const POS = new Map(F.map((f,i)=>[f.cell,i]));   // sprite slot, fixed
 // One tile in a COLS x ROWS sheet: percentage positioning puts slot k at
 // k/(n-1) of the travel, not at k/n, which is the classic sprite mistake.
@@ -418,7 +421,6 @@ function at(el, slot){{
   el.style.backgroundPosition =
     (COLS>1 ? (c*100/(COLS-1)) : 0)+'% '+(ROWS>1 ? (r*100/(ROWS-1)) : 0)+'%';
 }}
-const hot = f => CEIL!==null && f.a_eff!==undefined && f.a_eff > CEIL;
 function stats(f){{
   const b = ['scale '+f.scale, f.lobes>1 ? f.lobes+' lobes' : '1 lobe',
              'ellipse '+f.a_env+' m2 (r '+f.r_env+' m)'];
@@ -431,12 +433,12 @@ const grid = document.getElementById('grid');
 function draw(){{
   const k = document.getElementById('sort').value;
   const only = document.getElementById('filt').value;
-  view = F.filter(f => only==='all' || (only==='hot' ? hot(f) : f.lobes>1));
+  view = F.filter(f => only==='all' || f.lobes>1);
   view.sort(k==='cell' ? (a,b)=>a.cell-b.cell
                        : (a,b)=>(b[k]??-1)-(a[k]??-1));
   grid.replaceChildren(...view.map((f,i)=>{{
     const d = document.createElement('div');
-    d.className = 't' + (hot(f) ? ' hot' : '');
+    d.className = 't';
     d.innerHTML = '<div class="im"></div><div class="n">'+f.cell+'</div>';
     at(d.firstChild, POS.get(f.cell));
     d.onclick = () => open_(i);
@@ -643,7 +645,7 @@ def main():
             f'{out_dir}/{args.arena}_cell_field_maps.html',
             os.path.basename(sprite),
             cell_facts(bank, cells, area_eff=area_eff), args.tile_px, scols,
-            args.arena, n_loc, ceiling=ceiling, embed=embed)
+            args.arena, n_loc, embed=embed)
         print(f'  sprite: {scols} x {int(math.ceil(len(cells)/scols))} tiles '
               f'of {args.tile_px} px  ({os.path.getsize(sprite)/1e6:.1f} MB)'
               f'  -> {sprite}', flush=True)

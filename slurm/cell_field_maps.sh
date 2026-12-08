@@ -10,7 +10,7 @@
 # Two outputs: a sheet 10 panels wide, and an HTML viewer (a page plus the
 # sprite PNG it slices) that shows every panel at once and expands one on a
 # click, with previous and next, sorting by how far the response spreads,
-# and a filter to the cells over the Rule 9 effective ceiling.
+# and a filter to the multifield cells.
 #
 # WRITES FILES, SENDS NOTHING. They land in analysis/figures/cell_field_maps/
 # and stay there; the job prints the scp line. No mail, which is also why
