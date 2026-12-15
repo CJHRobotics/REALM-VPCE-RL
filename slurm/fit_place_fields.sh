@@ -3,9 +3,17 @@
 # Build the place-field ensemble for one arena on GAIVI, and mail the figures.
 #
 # Reads the collected feature dataset, runs the agglomeration, writes the
-# ensemble and its bank, renders the fields projected into the arena, and
-# emails the pictures. The ensemble is the artefact the RL work loads as its
-# state space; the figures are how you check it is worth loading.
+# ensemble and its bank, renders the fields projected into the arena, runs
+# the alpha sweep over the library it just built, and emails the pictures.
+# The ensemble is the artefact the RL work loads as its state space; the
+# figures are how you check it is worth loading.
+#
+# ONE SUBMISSION, both products. The fit and the sweep used to be two jobs
+# and two waits, with the sweep re-reading the dataset the fit had just put
+# down. It still re-reads it -- the sweep takes its maps through
+# response_maps, which goes back to the h5 -- but it is one thing to queue
+# and one mail to wait for, and the sweep can no longer be pointed at the
+# wrong library by hand.
 #
 # Usage:
 #   sbatch slurm/fit_place_fields.sh                          # circ_lm8_r10, visual
@@ -15,11 +23,31 @@
 #   sbatch slurm/fit_place_fields.sh circ_lm8_r10 --rules count
 #   sbatch slurm/fit_place_fields.sh circ_lm10_r10_o10 --scale-m 0.4 1.5
 #
-# The job also renders one panel per cell, its response over the arena with
-# its fitted ellipse: a sheet 10 panels wide, and an HTML viewer beside it
-# that shows every panel at once and expands one on a click. Those are left
-# on disk to be copied, not mailed; the job prints the scp line.
-# CELL_MAPS=0 skips them, CELL_MAPS_ARGS passes flags.
+#   # the fit only, no sweep
+#   ALPHA_SWEEP=0 sbatch slurm/fit_place_fields.sh circ_lm10_r10_o10
+#   # a finer sweep than the default 0.05:0.50:0.05
+#   ALPHA_SWEEP_ARGS='--alphas 0.02:0.50:0.02' \
+#       sbatch slurm/fit_place_fields.sh circ_lm10_r10_o10
+#
+# TWO ELLIPSES, ON PURPOSE, and they are not the same measurement.
+#
+#   mailed       the projection figures carry the bank's ellipse, fitted
+#                once at ACT_THRESH (0.5). That is the library's own
+#                description of each field and the thing to check the fit on.
+#   on disk      the sweep refits the ellipse to whatever each clip leaves,
+#                one per alpha, so the slider shows the field growing rather
+#                than a fixed 0.5 outline over a changing region. At
+#                alpha = ACT_THRESH the two coincide exactly, which is how
+#                you know it is the same estimator.
+#
+# The sweep sprites are left on disk to be copied, not mailed; the job prints
+# the scp line in the log and in the mail. ALPHA_SWEEP=0 skips the sweep,
+# ALPHA_SWEEP_ARGS passes flags to it (--alphas, --per-scale, --cells).
+#
+# The sweep REPLACES the per-cell response sheet this job used to render:
+# its frame at alpha = ACT_THRESH is that sheet plus the clip contour, so
+# rendering both drew the same panels twice. slurm/cell_field_maps.sh still
+# exists if you want the 10-wide sheet on its own.
 #
 # Everything after the arena name goes straight to fit_place_fields.py, so a
 # configuration can be swept without editing this script.
@@ -34,7 +62,7 @@
 # ------------------------------------------------------------- SLURM header
 #SBATCH --job-name=fitfields
 #SBATCH --partition=general
-#SBATCH --time=08:00:00
+#SBATCH --time=16:00:00
 #SBATCH --nodes=1
 #SBATCH --cpus-per-task=16
 #SBATCH --mem=64G
@@ -69,9 +97,15 @@
 # quadratic in locations, so halving N quarters both the matrix and the time.
 #
 # Time: the Gram matrix goes on the GPU, but Ward linkage is sequential and
-# stays in scipy on the CPU, which is what the 8 h is for. A single arena and
-# channel set is far quicker than that; the headroom is for the widest
-# configuration on a busy node.
+# stays in scipy on the CPU, which is most of what the budget is for. The
+# 16 h is the old 8 h for the fit plus room for the sweep, which was a 10 h
+# job of its own; both numbers were headroom-heavy, so the sum is generous
+# rather than tight. A single arena and channel set is far quicker.
+#
+# If it ever does time out, it times out in the SWEEP: the ensemble and the
+# bank are written and the figures mailed before the sweep starts, so the
+# irreplaceable part is already on disk and
+# `sbatch slurm/alpha_sweep.sh <arena> --ensemble <path>` finishes the job.
 # --------------------------------------------------------------------------
 
 set -euo pipefail
@@ -167,6 +201,65 @@ STEM="$(basename "${NEW_ENS%.h5}")"
 echo
 echo "Finished : $(date -Is)  (exit ${STATUS})"
 
+# --- the alpha sweep ------------------------------------------------------
+# Every cell under every clip level, with the ellipse refitted to what each
+# clip leaves. Rendered here because the dataset and the ensemble are both in
+# hand. ALPHA_SWEEP=0 skips it; extra flags go in ALPHA_SWEEP_ARGS.
+#
+# BEFORE THE MAIL, so one report covers both products and carries the scp
+# line for the sprites. Under `set +e` with the status captured, so a sweep
+# that dies still leaves the fit's own figures mailed -- the ensemble and the
+# bank are already on disk by this point and are what cannot be regenerated.
+SWEEP_NOTE=""
+if [[ "${ALPHA_SWEEP:-1}" == "1" && $STATUS -eq 0 ]]; then
+    SWEEP_DIR="analysis/figures/alpha_sweep"
+    mkdir -p "$SWEEP_DIR"
+    echo
+    echo "--- alpha sweep ---"
+    # NEW_ENS is the path the fit ITSELF printed, read above. Not
+    # reconstructed from $ARENA, which --channels and --out both move, and
+    # not `find -newer | head -1`, which is what the 2026-12-07 run used:
+    # two fits were in flight, both dropped a new .h5 in this directory
+    # inside the same minute, and the tex job picked up the uniform job's
+    # ensemble. Same feature width, so nothing downstream objected, and it
+    # drew one arena's cells against the other arena's dataset. response_maps
+    # now also refuses that pairing on the `maze` attribute, so this is the
+    # first of two locks.
+    if [[ -z "$NEW_ENS" ]]; then
+        echo "(no ensemble from this run, so no sweep)"
+        SWEEP_NOTE="alpha sweep: skipped, the fit printed no ensemble path"
+    else
+        # Clear this library's previous sprites, so a half-finished rerun
+        # cannot leave frames from one sweep beside a json from another.
+        rm -f "$SWEEP_DIR/${STEM}_alpha"*
+        set +e
+        "$PYTHON_BIN" analysis/alpha_sweep.py --arena "$ARENA" \
+            --ensemble "$NEW_ENS" ${ALPHA_SWEEP_ARGS:-}
+        SWEEP_STATUS=$?
+        set -e
+        SWEEP_HOST="$(whoami)@$(hostname -f 2>/dev/null || hostname)"
+        SWEEP_FACTS="analysis/figures/alpha_sweep/${STEM}_alpha_facts.json"
+        if [[ $SWEEP_STATUS -eq 0 ]]; then
+            ls -lh "$SWEEP_DIR/${STEM}_alpha"* 2>/dev/null || true
+            N_SPRITE=$(find "$SWEEP_DIR" -name "${STEM}_alpha*_sprite.png" \
+                       2>/dev/null | wc -l | tr -d ' ')
+            SWEEP_NOTE="alpha sweep: ${N_SPRITE} sprites on disk, not attached
+  scp '${SWEEP_HOST}:$REPO_DIR/$SWEEP_DIR/${STEM}_alpha*' analysis/figures/alpha_sweep/
+  python analysis/alpha_viewer.py --facts ${SWEEP_FACTS}"
+            echo
+            echo "--- fetch them ---"
+            echo "scp '${SWEEP_HOST}:$REPO_DIR/$SWEEP_DIR/${STEM}_alpha*' analysis/figures/alpha_sweep/"
+            echo "then: python analysis/alpha_viewer.py --facts ${SWEEP_FACTS}"
+        else
+            echo "(the sweep was not produced, exit $SWEEP_STATUS - see above)"
+            SWEEP_NOTE="alpha sweep: FAILED (exit $SWEEP_STATUS). The ensemble
+and the bank are on disk; finish it with
+  sbatch slurm/alpha_sweep.sh $ARENA --ensemble $NEW_ENS"
+        fi
+    fi
+fi
+export SWEEP_NOTE
+
 # --- mail the results -----------------------------------------------------
 # Found by mtime rather than by reconstructing the output names, because
 # FIT_ARGS can change the channel set and the stem with it. Same approach as
@@ -244,8 +337,18 @@ except Exception as exc:                                    # noqa: BLE001
     lines.append(f'(bank summary unavailable: {exc})')
 
 figs = [a for a in attachments if a.endswith('.png')]
-lines.append(f'{len(figs)} figure(s) attached'
-             if figs else 'NO FIGURES PRODUCED - check the log')
+if figs:
+    lines.append(f'{len(figs)} figure(s) attached')
+    lines.append('  these carry the bank ellipse, fitted once at ACT_THRESH')
+else:
+    lines.append('NO FIGURES PRODUCED - check the log')
+
+# The sweep ran before this and is far too large to attach, so the report
+# says where it is rather than carrying it. Set by the shell above; absent
+# when ALPHA_SWEEP=0, and then nothing is claimed about it either way.
+note = os.environ.get('SWEEP_NOTE', '').strip()
+if note:
+    lines += ['', note]
 
 body = '\n'.join(lines)
 print(body)
@@ -261,54 +364,5 @@ if wanted and not sent:
     print('ERROR: the report was not delivered -- see the [report] line above.')
     sys.exit(1)
 PYMAIL
-
-# --- the per-cell response sheet ------------------------------------------
-# Every cell's response over the arena with its fitted ellipse, which is the
-# only picture that distinguishes a cell placed in the arena from one spread
-# over it. Rendered here because the dataset and the ensemble are both in
-# hand; skipped with CELL_MAPS=0, and extra flags go in CELL_MAPS_ARGS.
-#
-# NOT MAILED. The sheet is ~15 MB against send_email's 18 MiB budget, which
-# is a TOTAL across attachments, so mailing it would push the bank summary
-# and the projection figures out of the report above. Splitting it into
-# pages to fit was worse to receive than the thing it was working around.
-# It is left on disk with the scp line printed, and the viewer beside it.
-if [[ "${CELL_MAPS:-1}" == "1" && $STATUS -eq 0 ]]; then
-    MAPS_DIR="analysis/figures/cell_field_maps"
-    mkdir -p "$MAPS_DIR"
-    echo
-    echo "--- per-cell response sheet ---"
-    # NEW_ENS is the path the fit ITSELF printed, read above. Not
-    # reconstructed from $ARENA, which --channels and --out both move, and
-    # not `find -newer | head -1`, which is what the 2026-12-07 run used:
-    # two fits were in flight, both dropped a new .h5 in this directory
-    # inside the same minute, and the tex job picked up the uniform job's
-    # ensemble. Same feature width, so nothing downstream objected, and it
-    # drew one arena's cells against the other arena's dataset.
-    # cell_field_maps.py now also refuses that pairing on the `maze`
-    # attribute, so this is the first of two locks.
-    if [[ -z "$NEW_ENS" ]]; then
-        echo "(no ensemble from this run, so no sheet)"
-    else
-        MAPS_NAME="$STEM"
-        # Clear this library's previous output, so a half-finished rerun
-        # cannot leave a sheet from one fit beside a viewer from another.
-        rm -f "$MAPS_DIR/${MAPS_NAME}_cell_field_maps"*
-        set +e
-        "$PYTHON_BIN" analysis/cell_field_maps.py --arena "$ARENA" \
-            --ensemble "$NEW_ENS" ${CELL_MAPS_ARGS:-}
-        MAPS_STATUS=$?
-        set -e
-        if [[ $MAPS_STATUS -eq 0 ]]; then
-            ls -lh "$MAPS_DIR/${MAPS_NAME}_cell_field_maps"* 2>/dev/null || true
-            echo
-            echo "--- fetch them ---"
-            echo "scp '$(whoami)@$(hostname -f 2>/dev/null || hostname):$REPO_DIR/$MAPS_DIR/${MAPS_NAME}_cell_field_maps*' ."
-            echo "then open ${MAPS_NAME}_cell_field_maps.html"
-        else
-            echo "(the sheet was not produced, exit $MAPS_STATUS - see above)"
-        fi
-    fi
-fi
 
 exit ${STATUS}

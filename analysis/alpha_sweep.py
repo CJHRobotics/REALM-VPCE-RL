@@ -41,9 +41,15 @@ Outputs, into analysis/figures/alpha_sweep/:
 
 The sprites are what gets copied; `alpha_viewer.py` builds the page locally.
 
-Needs the collected dataset, so it runs on the cluster:
+Needs the collected dataset, so it runs on the cluster. The fit job runs it
+for the library it has just built, so a normal run needs nothing here:
 
-    sbatch slurm/alpha_sweep.sh circ_lm10_r10_o10_tex
+    sbatch slurm/fit_place_fields.sh circ_lm10_r10_o10_tex   # fit + sweep
+
+Standalone, for an existing library or a second sweep over one:
+
+    sbatch slurm/alpha_sweep.sh circ_lm10_r10_o10_tex \\
+        --ensemble data/vpce/place_fields/<name>.h5
 """
 
 import argparse

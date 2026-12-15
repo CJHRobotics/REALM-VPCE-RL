@@ -28,6 +28,13 @@ cell number or by how far the response spreads, and filtered to the
 multifield cells. The viewer is a page plus one sprite PNG that it slices,
 so it is two files to copy; --html-embed makes it one.
 
+THE ALPHA SWEEP SUPERSEDES THIS for most purposes: its frame at
+alpha = ACT_THRESH is this sheet plus the clip contour, and its ellipse is
+refitted to each cut rather than held at the fit's. The fit job runs the
+sweep and no longer runs this. What is still only here is the 10-wide sheet
+for reading straight through, which the sweep has no equivalent of, and
+`response_maps`, which the sweep imports.
+
 Needs the collected dataset, so it runs on the cluster. Everything is
 written to analysis/figures/cell_field_maps/ and left there to be copied:
 
