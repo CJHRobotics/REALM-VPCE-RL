@@ -123,11 +123,18 @@ def draw_cell(ax, m2d, G, lobes, cell_index, cmap='magma', gamma=0.5):
 
 def response_maps(arena, ensemble_path, use_gpu=True, subsample=None,
                   seed=0):
-    """(maps, G, n_locations, area_eff, ceiling): one row per cell.
+    """(maps, G, n_locations, area_eff_full, ceiling_full): one per cell.
 
     Binning goes through the same `_grid_setup` / `environment_readout` the
     fit used, rather than a second implementation of it, so a panel here and
     the ellipse on top of it are measurements of the same array.
+
+    The area returned is the UNTRUNCATED integral, not the clipped one the
+    size rule reads. The viewer's `spread` is area_eff * ln2 / area_env,
+    defined to be 1 for a clean Gaussian, and that only holds untruncated:
+    the clipped integral cannot exceed the half-max footprint, so every cell
+    would land between 0 and ln 2 and the sort would say nothing. Both are
+    measured and both are printed; see AREA_EFF_NOTE in rules.py.
     """
     import h5py
 
@@ -213,23 +220,49 @@ def response_maps(arena, ensemble_path, use_gpu=True, subsample=None,
     # half_id is only read for the two split-half maps, which this figure
     # does not use; a constant keeps the work it does on them trivial.
     half_id = np.zeros(len(xy), dtype=np.int64)
-    resp, _, _, samp_mean, samp_peak = R.environment_readout(
+    resp, _, _, samp_mean, samp_peak, samp_mean_clip = R.environment_readout(
         X, xy, np.ascontiguousarray(ens.centers, dtype=np.float32),
         np.asarray(ens.radii, dtype=np.float32), G, C, device, half_id)
 
-    # The same quantity Rule 9 compares against under SIZE_MEASURE
-    # 'effective', printed here so the sheet arrives with the list of cells
-    # that are spread over the arena rather than placed in it.
-    area_eff = np.where(samp_peak > 0, samp_mean / np.maximum(samp_peak, 1e-300),
-                        0.0) * env['env_area']
-    ceiling = R.resolve_cfg(None)['RULE9_AREA_FRAC'] * env['env_area'] / R.LN2
-    over = np.flatnonzero(area_eff > ceiling)
-    print(f'  effective area: median {np.median(area_eff):.2f} m^2, '
-          f'max {area_eff.max():.1f}, arena {env["env_area"]:.0f}', flush=True)
-    print(f'  over the Rule 9 effective ceiling ({ceiling:.1f} m^2): '
-          f'{len(over)} of {len(area_eff)} cells', flush=True)
-    for c in over[np.argsort(-area_eff[over])][:15]:
-        print(f'      cell {c:5d}  area_eff {area_eff[c]:7.1f} m^2', flush=True)
+    # Both spread measures, scaled by the SAMPLED FLOOR and not by the arena.
+    # The collection keeps out of a margin at the wall and out of the
+    # obstacles, so the arena reads about 9% high (32,732 samples at 0.09372 m
+    # tile 287 m^2 of a 314 m^2 arena) and a ceiling in m^2 would be compared
+    # against an inflated number. Same quantity, same scaling, as
+    # prepare_candidates.
+    samp_area = float(len(xy)) * R.lattice_spacing(xy) ** 2
+    denom = np.maximum(samp_peak, 1e-300)
+    area_eff_full = np.where(samp_peak > 0, samp_mean / denom, 0.0) * samp_area
+    area_eff_clip = np.where(samp_peak > 0, samp_mean_clip / denom,
+                             0.0) * samp_area
+
+    # Two ceilings, because the rule and the spread question stopped being the
+    # same comparison when the integral started being clipped. eff_scale and
+    # AREA_EFF_ALPHA come from the same C the readout above was given, so the
+    # threshold cannot drift from the measurement.
+    frac = C['RULE9_AREA_FRAC']
+    ceil_clip = frac * env['env_area'] * R.eff_scale(C)
+    ceil_full = frac * env['env_area'] / R.LN2
+    over = np.flatnonzero(area_eff_clip > ceil_clip)
+    # Cells the size rule admitted that the untruncated integral would have
+    # rejected: the response sprawling below the clip, which is exactly what
+    # clipping gives up. Printed because the sheet is where you go to look at
+    # them, and nothing else names them per cell.
+    hidden = np.flatnonzero((area_eff_clip <= ceil_clip)
+                            & (area_eff_full > ceil_full))
+    print(f'  effective area: clipped median {np.median(area_eff_clip):.2f} '
+          f'm^2 max {area_eff_clip.max():.1f}; untruncated median '
+          f'{np.median(area_eff_full):.2f} max {area_eff_full.max():.1f}  '
+          f'(sampled floor {samp_area:.0f} of {env["env_area"]:.0f} m^2)',
+          flush=True)
+    print(f'  over the Rule 9 ceiling ({ceil_clip:.1f} m^2 on the clipped '
+          f'integral): {len(over)} of {len(area_eff_clip)} cells', flush=True)
+    print(f'  admitted but sprawling: {len(hidden)} cells clear the clipped '
+          f'ceiling and fail the untruncated one ({ceil_full:.1f} m^2)',
+          flush=True)
+    for c in hidden[np.argsort(-area_eff_full[hidden])][:15]:
+        print(f'      cell {c:5d}  untruncated {area_eff_full[c]:7.1f} m^2, '
+              f'clipped {area_eff_clip[c]:6.2f}', flush=True)
 
     # The same hole-filling the mask saw, so a bin that happens to hold no
     # sample does not punch a dark speck through a field.
@@ -239,7 +272,7 @@ def response_maps(arena, ensemble_path, use_gpu=True, subsample=None,
     maps = np.stack([R._fill_empty_bins(resp[k].reshape(G['gx'], G['gy']),
                                         occupied, G['in_env'])
                      for k in range(len(resp))])
-    return maps, G, len(xy), area_eff, ceiling
+    return maps, G, len(xy), area_eff_full, ceil_full
 
 
 # -------------------------------------------------------------------- demo
@@ -348,8 +381,10 @@ def write_html(out, sprite_name, facts, tile_px, cols, arena, n_loc,
     The sprite is sliced by CSS rather than cut into 1000 files, so this is
     two files to copy, or one with --html-embed.
 
-    area_eff is shown and can be sorted on, but nothing here marks a cell as
-    over the Rule 9 effective ceiling. Where that line falls is the fit's
+    area_eff is the untruncated integral: `spread` is defined to be 1 for a
+    clean Gaussian, which the clipped integral cannot express. It is shown
+    and can be sorted on, but nothing here marks a cell as over the Rule 9
+    ceiling. Where that line falls is the fit's
     decision and it is reported in the fit's log; a viewer that drew it
     would be asserting a threshold in a picture meant for looking at what
     is there.

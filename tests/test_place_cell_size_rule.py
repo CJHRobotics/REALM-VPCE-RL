@@ -188,6 +188,64 @@ def test_a_size_measure_that_reads_a_position_is_refused():
     return "only 'effective' and 'members' are accepted"
 
 
+def test_every_caller_unpacks_the_readout_correctly():
+    """environment_readout's return arity, against every call site in the repo.
+
+    This exists because the arity was changed in one place and a caller in
+    analysis/cell_field_maps.py was left at five, which ran for a whole fit
+    before failing in the figure step with "too many values to unpack". The
+    readout is called from scripts that need a GPU and a 7 GB feature matrix,
+    so nothing cheap exercises them; an AST walk does.
+    """
+    import ast
+
+    rules_src = open(os.path.join(REPO, 'realm_tools', 'place_cell_lib',
+                                  'rules.py'), encoding='utf-8').read()
+    arity = None
+    for node in ast.walk(ast.parse(rules_src)):
+        if (isinstance(node, ast.Return) and isinstance(node.value, ast.Tuple)
+                and any(getattr(e, 'id', '') == 'out_all'
+                        for e in node.value.elts)):
+            arity = len(node.value.elts)
+    assert arity, 'could not find the readout return'
+
+    seen = 0
+    for dirpath, dirnames, filenames in os.walk(REPO):
+        # Skip the vendored trees: a virtualenv in the repo holds thousands
+        # of site-packages files, none of them a call site, and walking them
+        # is most of this test's runtime.
+        dirnames[:] = [d for d in dirnames
+                       if d not in ('.git', '__pycache__', 'figures', 'data')
+                       and not d.startswith(('venv', '.venv', 'env-'))]
+        for fn in filenames:
+            if not fn.endswith('.py'):
+                continue
+            path = os.path.join(dirpath, fn)
+            try:
+                tree = ast.parse(open(path, encoding='utf-8').read())
+            except (SyntaxError, UnicodeDecodeError, OSError):
+                # Not every .py in the tree is this project's source: a
+                # vendored or generated file that will not decode is not a
+                # call site, and refusing to walk past it would make this
+                # test fail for a reason unrelated to the readout.
+                continue
+            for node in ast.walk(tree):
+                if not (isinstance(node, ast.Assign)
+                        and isinstance(node.value, ast.Call)):
+                    continue
+                f = node.value.func
+                if getattr(f, 'attr', getattr(f, 'id', '')) != 'environment_readout':
+                    continue
+                tgt = node.targets[0]
+                got = len(tgt.elts) if isinstance(tgt, (ast.Tuple, ast.List)) else 1
+                rel = os.path.relpath(path, REPO)
+                assert got == arity, (f'{rel}:{node.lineno} unpacks {got} '
+                                      f'values, the readout returns {arity}')
+                seen += 1
+    assert seen >= 2, f'only found {seen} call sites; the walk is not reaching them'
+    return f'{seen} call sites all unpack {arity} values'
+
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith('test_')]
     width = max(len(t.__name__) for t in tests)
