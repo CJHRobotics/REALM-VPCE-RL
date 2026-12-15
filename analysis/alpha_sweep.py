@@ -1,0 +1,358 @@
+#!/usr/bin/env python3
+"""One cell's response map under a sweep of the clip level alpha.
+
+A place cell in the RBF form everyone else uses is silent outside a radius
+r_i and Gaussian inside it, with alpha the response at the radius as a
+fraction of the response at the centre (Bugmann 1998; Sutton and Barto
+2018). Our fit already works that way without the silence: `prepare_candidates`
+solves
+
+    sigma = sqrt((q2 - d_min2) / (2 ln(1/ACT_THRESH)))
+
+so the field boundary is the distance at which the response falls to
+ACT_THRESH of the response at the nearest sample, and that boundary sits at
+
+    r_i^2 = d_min_i^2 + 2 sigma_i^2 ln(1/alpha)      with alpha = ACT_THRESH
+
+It is computed at fit time as `q2` and thrown away. Clipping is the decision
+to keep it.
+
+WHY NO REFIT IS NEEDED TO SEE THE ANSWER. The clip is a cut in feature
+space, d <= r_i, and the response falls monotonically with d, so
+
+    d <= r_i   <=>   raw >= alpha * raw(d_min)   <=>   map >= alpha * peak
+
+Every alpha is therefore a threshold on the SAME response map, and the whole
+sweep costs one readout. Nothing here changes the library; it shows what each
+alpha would do to it.
+
+WHY NOT THE PUBLISHED 0.001. Those cells live in 2D position space, where a
+view can sit on the centre and distances do not concentrate. Ours live in
+~60,000 dimensions, where they do: the median scale-4 cell answers at 11% of
+its own peak averaged over the whole arena, so a boundary at 0.1% of peak
+sits two orders of magnitude below the pedestal and clips nothing where the
+problem is. The form transfers, the constant does not, which is what this
+sweep is for.
+
+Outputs, into analysis/figures/alpha_sweep/:
+
+    <name>_alpha<NNN>_sprite.png   one per alpha, identical tile layout
+    <name>_alpha_facts.json        per cell per alpha, plus the arena summary
+
+The sprites are what gets copied; `alpha_viewer.py` builds the page locally.
+
+Needs the collected dataset, so it runs on the cluster:
+
+    sbatch slurm/alpha_sweep.sh circ_lm10_r10_o10_tex
+"""
+
+import argparse
+import json
+import math
+import os
+import sys
+
+import numpy as np
+import pandas as pd
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if REPO not in sys.path:
+    sys.path.insert(0, REPO)
+sys.path.insert(0, os.path.join(REPO, 'analysis'))
+
+import matplotlib                                              # noqa: E402
+matplotlib.use('Agg')
+import matplotlib.pyplot as plt                                # noqa: E402
+from matplotlib.patches import Ellipse                         # noqa: E402
+from scipy import ndimage                                      # noqa: E402
+
+from cell_field_maps import (ELLIPSE_COLOR, demo_maps,         # noqa: E402
+                             response_maps)
+from realm_tools.place_cell_lib.field_bank import per_cell     # noqa: E402
+from realm_tools.place_cell_lib.rules import LN2               # noqa: E402
+
+# The clipped-away response, still drawn but faint. Blanking it would make
+# every alpha look like a clean field and hide the thing being measured:
+# what is being thrown away is the whole point of the picture.
+GHOST_ALPHA = 0.28
+CONTOUR_COLOR = '#ffffff'
+
+
+# ------------------------------------------------------------ measurement
+
+def clip_facts(m2d, in_env, bin_area, alpha):
+    """What a clip at `alpha` of this cell's peak does to this cell.
+
+    area      floor the cell still answers over, m^2
+    keep      share of its total response that survives the cut
+    cc        largest connected region / the whole mask, so a mask that
+              grows as speckle is told apart from one that grows as a blob
+    nc        how many regions
+    """
+    m = np.where(in_env, m2d, 0.0)
+    peak = float(m.max())
+    if peak <= 0:
+        return dict(area=0.0, keep=0.0, cc=0.0, nc=0)
+    mask = m >= alpha * peak
+    n = int(mask.sum())
+    if not n:
+        return dict(area=0.0, keep=0.0, cc=0.0, nc=0)
+    lab, nc = ndimage.label(mask, structure=np.ones((3, 3), dtype=int))
+    big = np.bincount(lab.ravel())[1:].max() if nc else 0
+    total = float(m.sum())
+    return dict(area=round(n * bin_area, 3),
+                keep=round(float(m[mask].sum()) / total, 4) if total else 0.0,
+                cc=round(float(big) / n, 3), nc=int(nc))
+
+
+def arena_facts(maps, in_env, bin_area, alpha):
+    """What a clip at `alpha` does to the library as a whole.
+
+    Counted over EVERY cell, not the handful the sprite shows, and over the
+    floor rather than over a path, so `dead` is the share of the arena at
+    which the observation would be all zeros. That is the constraint on how
+    high alpha can go: a position with no cell above threshold is one the
+    policy cannot tell from any other such position.
+    """
+    inside = maps[:, in_env]                       # (n_cells, n_in_env)
+    peaks = inside.max(axis=1)
+    # A cell with no response anywhere is on nowhere rather than on
+    # everywhere, which is what 0 >= 0 would give.
+    peaks = np.where(peaks > 0, peaks, np.inf)[:, None]
+    on = inside >= alpha * peaks
+    cover = on.sum(axis=0)
+    return dict(alpha=round(float(alpha), 4),
+                cover_med=float(np.median(cover)),
+                cover_mean=round(float(cover.mean()), 2),
+                dead=round(float((cover == 0).mean()), 4),
+                floor_m2=round(float(in_env.sum() * bin_area), 1),
+                area_med=round(float(np.median(on.sum(axis=1) * bin_area)), 3))
+
+
+# ---------------------------------------------------------------- picking
+
+def pick_cells(bank, per_scale, want=None):
+    """Cells to draw: a spread of effective area inside every scale.
+
+    Taking the extremes of a scale would show two cells and call it a band;
+    taking consecutive indices would show one corner of the arena. Evenly
+    spaced picks through the scale's own size order show the range that
+    alpha has to work across.
+    """
+    if want:
+        return [int(c) for c in want]
+    per = per_cell(bank)
+    size = ('area_eff_m2' if 'area_eff_m2' in per.columns else 'area_env_m2')
+    out = []
+    for sc in sorted(per['scale'].unique()):
+        g = per[(per['scale'] == sc) & (per.get('n_lobes', 1) == 1)]
+        if not len(g):
+            g = per[per['scale'] == sc]
+        g = g.sort_values(size)
+        take = min(per_scale, len(g))
+        idx = np.linspace(0, len(g) - 1, take).round().astype(int)
+        out += [int(c) for c in g.iloc[idx]['cell_index']]
+    return sorted(dict.fromkeys(out))
+
+
+def demo_stack(arena, bank, cells):
+    """(maps, G, n_loc) with every number fabricated, for reviewing layout.
+
+    `demo_maps` builds one cell's response from its real ellipse plus a
+    second region and a pedestal, which is the shape under investigation.
+    Stacking it over several cells exercises the sprites, the facts and the
+    page without the 7 GB feature matrix. NOTHING in demo mode is measured,
+    the arena summary included: it is taken over the drawn cells alone.
+    """
+    out, G = [], None
+    for c in cells:
+        m, G, _ = demo_maps(arena, bank, int(c))
+        out.append(m)
+    return np.stack(out), G, 0
+
+
+# --------------------------------------------------------------- one tile
+
+def draw_clipped(ax, m2d, G, lobes, alpha, gamma=0.5):
+    """The map, the part of it a clip at `alpha` keeps, and its boundary.
+
+    Three layers, because the question is what the cut removes and a picture
+    of the survivor alone cannot answer it. The faint layer is the whole
+    measured response; the solid layer is what survives; the line is r_i
+    where it lands on the floor. The fitted ellipse stays on top so the
+    drawn field and the clip can be compared at a glance.
+    """
+    img = np.where(G['in_env'], m2d, np.nan)
+    peak = float(np.nanmax(img)) if np.isfinite(img).any() else 0.0
+    norm = matplotlib.colors.PowerNorm(gamma, vmin=0.0,
+                                       vmax=peak if peak > 0 else 1.0)
+    ext = (G['x_edges'][0], G['x_edges'][-1],
+           G['y_edges'][0], G['y_edges'][-1])
+    kw = dict(origin='lower', cmap='magma', interpolation='nearest',
+              norm=norm, extent=ext)
+    ax.imshow(img.T, alpha=GHOST_ALPHA, **kw)
+    thr = alpha * peak
+    ax.imshow(np.where(img >= thr, img, np.nan).T, **kw)
+    if peak > 0:
+        ax.contour(G['xc'], G['yc'], (np.nan_to_num(img) >= thr).T.astype(float),
+                   levels=[0.5], colors=CONTOUR_COLOR, linewidths=0.7)
+    for _, r in lobes.iterrows():
+        ax.add_patch(Ellipse((r['centroid_x'], r['centroid_y']),
+                             width=2 * r['semi_major_m'],
+                             height=2 * r['semi_minor_m'],
+                             angle=np.degrees(r['orientation_rad']),
+                             facecolor='none', edgecolor=ELLIPSE_COLOR,
+                             lw=0.9, zorder=3))
+    ax.set_xticks([])
+    ax.set_yticks([])
+    ax.set_aspect('equal')
+    ax.set_xlim(ext[0], ext[1])
+    ax.set_ylim(ext[2], ext[3])
+    for s in ax.spines.values():
+        s.set_visible(False)
+
+
+def render_sprite(maps, G, bank, cells, out, alpha, tile_px, cols, gamma=0.5):
+    """One PNG of uniform, gap-free tiles, sliced by the page's CSS.
+
+    Every alpha gets the same cells in the same slots, so the viewer swaps
+    one image URL and the tile a cell sits in never moves. A sweep whose
+    tiles shifted between frames would be unreadable as a sweep.
+    """
+    rows = int(math.ceil(len(cells) / cols))
+    dpi = 100.0
+    fig, axes = plt.subplots(rows, cols, squeeze=False,
+                             figsize=(cols * tile_px / dpi,
+                                      rows * tile_px / dpi))
+    fig.subplots_adjust(left=0, right=1, bottom=0, top=1, wspace=0, hspace=0)
+    by_cell = {c: g for c, g in bank.groupby('cell_index')}
+    empty = bank.iloc[[]]
+    for ax in axes.ravel():
+        ax.axis('off')
+    for n, c in enumerate(cells):
+        ax = axes[n // cols][n % cols]
+        ax.axis('on')
+        draw_clipped(ax, maps[n], G, by_cell.get(int(c), empty), alpha,
+                     gamma=gamma)
+    fig.savefig(out, dpi=dpi, transparent=True)
+    plt.close(fig)
+    return rows
+
+
+# -------------------------------------------------------------------- cli
+
+def parse_alphas(text):
+    if ':' in text:
+        lo, hi, step = (float(v) for v in text.split(':'))
+        n = int(round((hi - lo) / step)) + 1
+        return [round(lo + i * step, 6) for i in range(n)]
+    return [float(v) for v in text.split(',')]
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--arena', required=True)
+    ap.add_argument('--ensemble', default=None)
+    ap.add_argument('--bank', default=None)
+    ap.add_argument('--alphas', default='0.05:0.50:0.05',
+                    help='lo:hi:step or a comma list (default 0.05:0.50:0.05)')
+    ap.add_argument('--per-scale', type=int, default=12,
+                    help='cells drawn per scale band (default 12)')
+    ap.add_argument('--cells', default=None,
+                    help='explicit comma list, overrides --per-scale')
+    ap.add_argument('--tile-px', type=int, default=200)
+    ap.add_argument('--cols', type=int, default=0, help='0 = square-ish')
+    ap.add_argument('--gamma', type=float, default=0.5)
+    ap.add_argument('--subsample', type=int, default=None)
+    ap.add_argument('--no-gpu', action='store_true')
+    ap.add_argument('--out-dir', default=None)
+    ap.add_argument('--demo', action='store_true',
+                    help='FABRICATED maps from real ellipses, for reviewing '
+                         'the sweep and the page without the dataset')
+    args = ap.parse_args()
+
+    # The bank follows the ENSEMBLE, not the arena, for the reason
+    # cell_field_maps.py gives: two libraries for one arena would otherwise
+    # read one fit's geometry against the other fit's cells.
+    stem = f'{REPO}/data/vpce/place_fields/{args.arena}_visual'
+    ens_path = args.ensemble or f'{stem}.h5'
+    bank_path = args.bank or ens_path.replace('.h5', '_bank.csv')
+    bank = pd.read_csv(bank_path)
+    name = os.path.splitext(os.path.basename(ens_path))[0]
+    out_dir = args.out_dir or f'{REPO}/analysis/figures/alpha_sweep'
+    os.makedirs(out_dir, exist_ok=True)
+
+    alphas = parse_alphas(args.alphas)
+    cells = pick_cells(bank, args.per_scale,
+                       want=(args.cells.split(',') if args.cells else None))
+
+    if args.demo:
+        # shown IS every map there is here, so the arena summary covers the
+        # drawn cells and nothing else. Labelled as fabricated on every line
+        # that prints it.
+        shown, G, n_loc = demo_stack(args.arena, bank, cells)
+        allmaps, area_eff = shown, None
+    else:
+        maps, G, n_loc, area_eff, _ = response_maps(
+            args.arena, ens_path, use_gpu=not args.no_gpu,
+            subsample=args.subsample)
+        if max(cells) >= len(maps):
+            raise SystemExit(
+                f'the bank names cell {max(cells)} and the ensemble has '
+                f'{len(maps)}.\n  bank: {bank_path}\n  ensemble: {ens_path}\n'
+                f'  They are not from the same fit.')
+        shown, allmaps = maps[cells], maps
+
+    bin_area = float(G['bin_m']) ** 2
+    in_env = G['in_env']
+    cols = args.cols or int(math.ceil(math.sqrt(len(cells))))
+    print(f'{len(cells)} cells, {len(alphas)} alphas, '
+          f'{cols} x {int(math.ceil(len(cells)/cols))} tiles of '
+          f'{args.tile_px} px' + ('   (DEMO, numbers fabricated)'
+                                  if args.demo else ''), flush=True)
+
+    per = per_cell(bank).set_index('cell_index').sort_index()
+    static = []
+    for c in cells:
+        r = per.loc[int(c)]
+        a_env = float(r['area_env_m2'])
+        a_eff = (float(area_eff[int(c)]) if area_eff is not None
+                 else float(r.get('area_eff_m2', float('nan'))))
+        static.append(dict(cell=int(c), scale=int(r['scale']),
+                           r_env=round(float(r['radius_env_m']), 2),
+                           a_env=round(a_env, 2), a_eff=round(a_eff, 1),
+                           spread=round(a_eff * LN2 / max(a_env, 1e-9), 1)))
+
+    frames, rows = [], 0
+    for a in alphas:
+        tag = f'{int(round(a * 1000)):03d}'
+        sprite = f'{out_dir}/{name}_alpha{tag}_sprite.png'
+        rows = render_sprite(shown, G, bank, cells, sprite, a,
+                             args.tile_px, cols, gamma=args.gamma)
+        env = arena_facts(allmaps, in_env, bin_area, a)
+        cf = [clip_facts(shown[n], in_env, bin_area, a)
+              for n in range(len(cells))]
+        frames.append(dict(alpha=round(a, 4), sprite=os.path.basename(sprite),
+                           env=env, cells=cf))
+        print(f'  alpha {a:.2f}: {os.path.getsize(sprite)/1e6:5.1f} MB   '
+              f'median {env["cover_med"]:.0f} cells cover a point, '
+              f'{env["dead"]:.1%} of the floor has none, '
+              f'median field {env["area_med"]:.2f} m2', flush=True)
+
+    facts = dict(arena=args.arena + (' (DEMO)' if args.demo else ''),
+                 name=name, n_loc=n_loc, demo=bool(args.demo),
+                 n_cells=int(len(allmaps)), tile_px=args.tile_px,
+                 cols=cols, rows=rows, cells=static, frames=frames)
+    out = f'{out_dir}/{name}_alpha_facts.json'
+    with open(out, 'w') as fh:
+        json.dump(facts, fh, separators=(',', ':'))
+    print(f'  facts -> {out}', flush=True)
+    print(f'\ncopy {len(alphas)} sprites + the json, then build the page:\n'
+          f'  python analysis/alpha_viewer.py --facts '
+          f'<dir>/{name}_alpha_facts.json', flush=True)
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
