@@ -159,6 +159,14 @@ def test_alphas_parse_both_ways():
     return 'lo:hi:step and a comma list both parse'
 
 
+def test_every_cell_is_the_default():
+    import pandas as pd
+    with tempfile.TemporaryDirectory() as d:
+        bank = pd.read_csv(synthetic_bank(os.path.join(d, 'b.csv'), n=20))
+    assert pick_cells(bank, 0) == list(range(20)), pick_cells(bank, 0)
+    return 'per_scale 0 draws the whole library, in index order'
+
+
 def test_picked_cells_span_the_scales():
     import pandas as pd
     with tempfile.TemporaryDirectory() as d:
@@ -186,6 +194,14 @@ def test_the_page_builds_and_leaves_no_token():
         with open(os.path.join(d, facts[0])) as fh:
             j = json.load(fh)
         assert j['demo'] is True and len(j['frames']) == 2, j['frames']
+        # The page's sort reads these, and a missing key sorts as -1 rather
+        # than failing, so an absent one would be invisible in the browser.
+        for c in j['cells']:
+            assert set(c) >= {'cell', 'scale', 'lobes', 'a_env', 'a_eff',
+                              'spread'}, c
+        for fr in j['frames']:
+            for c in fr['cells']:
+                assert set(c) == {'area', 'keep', 'cc', 'nc'}, c
         sub = subprocess.run(
             [sys.executable, f'{REPO}/analysis/alpha_viewer.py',
              '--facts', os.path.join(d, facts[0]), '--embed'],

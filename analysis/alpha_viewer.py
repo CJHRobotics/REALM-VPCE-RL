@@ -5,21 +5,28 @@
 facts json. This builds the page from them and runs anywhere, so the sprites
 are the only thing to copy.
 
-    scp -r gaivi:<repo>/analysis/figures/alpha_sweep .
-    python analysis/alpha_viewer.py --facts alpha_sweep/<name>_alpha_facts.json
+    scp -r 'gaivi:REALM-VPCE-RL/analysis/figures/alpha_sweep/*' \\
+           analysis/figures/alpha_sweep/
+    python analysis/alpha_viewer.py \\
+        --facts analysis/figures/alpha_sweep/<name>_alpha_facts.json
 
 Several libraries on one page, compared under the same slider:
 
-    python analysis/alpha_viewer.py --facts a/..._alpha_facts.json \
+    python analysis/alpha_viewer.py --facts a/..._alpha_facts.json \\
                                     --facts b/..._alpha_facts.json
 
 The page reads the sprites by relative path, so it has to sit at or above
-them; it is written beside the first facts file by default.
+them; it is written beside the first facts file by default. --embed folds
+them in instead, for one file.
 
 The slider is the point. A column of ten static figures says what each alpha
 does; moving one slider over the same cell says which alpha is the one to
 take, because the eye picks up the frame where the mask stops being the
 field and starts being speckle.
+
+Sorting is the second half of that. At a thousand cells the question is
+which ones go first, and spread, the factor by which a cell's total response
+exceeds what its ellipse would carry, puts the worst of them at the front.
 """
 
 import argparse
@@ -31,7 +38,7 @@ TEMPLATE = """<!DOCTYPE html>
 <meta charset="utf-8">
 <title>__TITLE__</title>
 <style>
- :root { --tile: 150px; }
+ :root { --tile: 130px; --sheet: none; --sheetsize: auto; }
  body { margin:0; background:#111; color:#ddd;
         font:13px/1.45 ui-sans-serif,system-ui,sans-serif; }
  header { position:sticky; top:0; z-index:5; background:#191919;
@@ -51,13 +58,17 @@ TEMPLATE = """<!DOCTYPE html>
  .t { cursor:pointer; border-radius:3px; overflow:hidden; background:#000;
       border:1px solid #2a2a2a; }
  .t:hover { border-color:#00e5ff; }
- .t .im { width:100%; aspect-ratio:1; background-repeat:no-repeat; }
+ /* The sheet is a variable so changing alpha is one style write, not one
+    per tile. At 1793 tiles the per-tile version stalled the slider. */
+ .t .im { width:100%; aspect-ratio:1; background-repeat:no-repeat;
+          background-image:var(--sheet); background-size:var(--sheetsize); }
  .t .n { text-align:center; font-size:11px; padding:1px 0 2px; color:#9a9a9a; }
  #over { position:fixed; inset:0; background:rgba(0,0,0,.93); display:none;
          flex-direction:column; align-items:center; justify-content:center;
          z-index:10; }
  #over.on { display:flex; }
- #big { width:min(70vh,70vw,720px); aspect-ratio:1; background-repeat:no-repeat; }
+ #big { width:min(70vh,70vw,720px); aspect-ratio:1; background-repeat:no-repeat;
+        background-image:var(--sheet); background-size:var(--sheetsize); }
  #cap { margin-top:10px; text-align:center; }
  #cap .h { font-size:19px; color:#fff; }
  #cap .s { color:#9a9a9a; margin-top:3px; }
@@ -71,10 +82,19 @@ TEMPLATE = """<!DOCTYPE html>
 <header>
   <b id="head"></b>
   __PICKER__
+  <span><label>sort</label>
+    <select id="sort">
+      <option value="cell">cell number</option>
+      <option value="a_eff">effective area, largest first</option>
+      <option value="spread">spread vs its ellipse</option>
+      <option value="a_env">ellipse area, largest first</option>
+      <option value="area">area kept at this &alpha;</option>
+      <option value="keep">response kept at this &alpha;</option>
+    </select></span>
   <span><label>&alpha;</label> <input id="a" type="range" min="0" max="0"
         step="1" value="0"> <span id="aval"></span></span>
   <span><label>size</label>
-        <input id="zoom" type="range" min="80" max="320" value="150"></span>
+        <input id="zoom" type="range" min="80" max="320" value="130"></span>
   <span id="env"></span>
   <span id="hint">&larr; &rarr; move &alpha;</span>
 </header>
@@ -90,52 +110,85 @@ TEMPLATE = """<!DOCTYPE html>
 </div>
 <script>
 const LIBS = __LIBS__;
-let L = LIBS[0], ai = 0, cur = 0, open_on = false;
+const root = document.documentElement;
+const grid = document.getElementById('grid');
+const over = document.getElementById('over');
+// `view` holds SPRITE SLOTS in display order. A cell's slot never moves,
+// whatever the sort is, so sorting reorders the tiles and not the sheet.
+let L = LIBS[0], ai = 0, view = [], cur = 0, open_on = false;
 
 // Percentage background-position puts slot k at k/(n-1) of the travel, not
 // at k/n. Getting that wrong shifts every tile but the first and the last,
 // which looks like a rendering bug rather than an arithmetic one.
-function at(el, slot) {
+function place(el, slot) {
   const r = Math.floor(slot / L.cols), c = slot % L.cols;
-  el.style.backgroundImage = 'url("' + L.dir + L.frames[ai].sprite + '")';
-  el.style.backgroundSize = (L.cols * 100) + '% ' + (L.rows * 100) + '%';
   el.style.backgroundPosition =
     (L.cols > 1 ? (c * 100 / (L.cols - 1)) : 0) + '% ' +
     (L.rows > 1 ? (r * 100 / (L.rows - 1)) : 0) + '%';
 }
-// Every frame, fetched once up front. Without this the first move of the
-// slider waits on a 1-2 MB PNG per step and the sweep reads as a stutter
-// rather than as a change in the cell.
-function preload() {
-  LIBS.forEach(lib => lib.frames.forEach(f => {
-    const im = new Image(); im.src = lib.dir + f.sprite;
-  }));
+function url(i) { return 'url("' + L.dir + L.frames[i].sprite + '")'; }
+
+// NEIGHBOURS ONLY, not the whole sweep. At 1793 cells a sheet is about
+// 5000 px square, which is ~100 MB once the browser decodes it, and holding
+// ten of those is more than a tab should be asked for. Two either side
+// covers a slider drag and lets the rest go.
+const warmed = new Set();
+function warm() {
+  for (let d = -2; d <= 2; d++) {
+    const i = ai + d;
+    if (i < 0 || i >= L.frames.length) continue;
+    const u = L.dir + L.frames[i].sprite;
+    if (warmed.has(u)) continue;
+    warmed.add(u);
+    const im = new Image(); im.src = u;
+  }
 }
-function stats(i) {
-  const f = L.cells[i];
-  return ['scale ' + f.scale, 'ellipse ' + f.a_env + ' m2',
-          'effective ' + f.a_eff + ' m2', 'spread x' + f.spread].join('  ·  ');
+function stats(slot) {
+  const f = L.cells[slot];
+  return ['scale ' + f.scale, f.lobes > 1 ? f.lobes + ' lobes' : '1 lobe',
+          'ellipse ' + f.a_env + ' m2', 'effective ' + f.a_eff + ' m2',
+          'spread x' + f.spread].join('  \\u00b7  ');
 }
-function dyn(i) {
-  const c = L.frames[ai].cells[i];
+function dyn(slot) {
+  const c = L.frames[ai].cells[slot];
   return ['area ' + c.area.toFixed(2) + ' m2',
           (100 * c.keep).toFixed(0) + '% of its response kept',
           'largest region ' + (100 * c.cc).toFixed(0) + '%',
-          c.nc + (c.nc === 1 ? ' region' : ' regions')].join('  ·  ');
+          c.nc + (c.nc === 1 ? ' region' : ' regions')].join('  \\u00b7  ');
 }
-const grid = document.getElementById('grid');
+// The last two keys live on the frame, not the cell, so they re-sort as the
+// slider moves. That is the point of them: they answer which cells go first.
+function keyed(slot, k) {
+  if (k === 'cell') return L.cells[slot].cell;
+  if (k === 'area' || k === 'keep') return L.frames[ai].cells[slot][k];
+  const v = L.cells[slot][k];
+  return (v === undefined || v === null) ? -1 : v;
+}
+function dynamic() {
+  const k = document.getElementById('sort').value;
+  return k === 'area' || k === 'keep';
+}
 function build() {
-  grid.replaceChildren(...L.cells.map((f, i) => {
+  const k = document.getElementById('sort').value;
+  view = L.cells.map((f, i) => i);
+  view.sort(k === 'cell' ? (x, y) => keyed(x, k) - keyed(y, k)
+                         : (x, y) => keyed(y, k) - keyed(x, k));
+  grid.replaceChildren(...view.map((slot, j) => {
     const d = document.createElement('div');
     d.className = 't';
-    d.innerHTML = '<div class="im"></div><div class="n">' + f.cell + '</div>';
-    d.onclick = () => open_(i);
+    d.innerHTML = '<div class="im"></div><div class="n">' +
+                  L.cells[slot].cell + '</div>';
+    place(d.firstChild, slot);
+    d.onclick = () => open_(j);
     return d;
   }));
   paint();
 }
 function paint() {
   const fr = L.frames[ai], e = fr.env;
+  root.style.setProperty('--sheet', url(ai));
+  root.style.setProperty('--sheetsize',
+                         (L.cols * 100) + '% ' + (L.rows * 100) + '%');
   document.getElementById('aval').textContent = fr.alpha.toFixed(2);
   document.getElementById('a').value = ai;
   document.getElementById('head').textContent =
@@ -145,28 +198,42 @@ function paint() {
     '</em> cover a point, <em>' + (100 * e.dead).toFixed(1) +
     '%</em> of the floor has none, median field <em>' +
     e.area_med.toFixed(2) + '</em> m2';
-  const tiles = grid.children;
-  for (let i = 0; i < tiles.length; i++) at(tiles[i].firstChild, i);
+  warm();
   if (open_on) show();
 }
 function show() {
-  at(document.getElementById('big'), cur);
+  const slot = view[cur];
+  place(document.getElementById('big'), slot);
   document.querySelector('#cap .h').textContent =
-    'cell ' + L.cells[cur].cell + '   α = ' + L.frames[ai].alpha.toFixed(2);
-  document.querySelector('#cap .s').textContent = stats(cur);
-  document.querySelector('#cap .d').textContent = dyn(cur);
+    'cell ' + L.cells[slot].cell + '   \\u03b1 = ' +
+    L.frames[ai].alpha.toFixed(2) + '   (' + (cur + 1) + ' of ' + view.length + ')';
+  document.querySelector('#cap .s').textContent = stats(slot);
+  document.querySelector('#cap .d').textContent = dyn(slot);
 }
-const over = document.getElementById('over');
-function open_(i) {
-  cur = (i + L.cells.length) % L.cells.length;
+function open_(j) {
+  if (!view.length) return;
+  cur = (j + view.length) % view.length;
   open_on = true; over.classList.add('on'); show();
 }
 const shut = () => { open_on = false; over.classList.remove('on'); };
-function step(d) { ai = Math.min(L.frames.length - 1, Math.max(0, ai + d)); paint(); }
+// Rebuild holding the CELL being looked at, not its place in the list. A
+// dynamic sort reorders under the slider, and following the index instead
+// would walk the expanded view onto a different cell every step.
+function rebuild() {
+  const slot = view.length ? view[cur] : 0;
+  build();
+  cur = Math.max(0, view.indexOf(slot));
+  if (open_on) show();
+}
+function step(d) {
+  ai = Math.min(L.frames.length - 1, Math.max(0, ai + d));
+  if (dynamic()) rebuild(); else paint();
+}
 
-document.getElementById('a').oninput = e => { ai = +e.target.value; paint(); };
+document.getElementById('a').oninput = e => { ai = +e.target.value; step(0); };
+document.getElementById('sort').onchange = rebuild;
 document.getElementById('zoom').oninput = e =>
-  document.documentElement.style.setProperty('--tile', e.target.value + 'px');
+  root.style.setProperty('--tile', e.target.value + 'px');
 document.getElementById('next').onclick = e => { e.stopPropagation(); open_(cur + 1); };
 document.getElementById('prev').onclick = e => { e.stopPropagation(); open_(cur - 1); };
 document.getElementById('close').onclick = e => { e.stopPropagation(); shut(); };
@@ -193,9 +260,13 @@ document.onkeydown = e => {
   else if (e.key === 'Escape') shut();
 };
 const pick = document.getElementById('lib');
-if (pick) pick.onchange = e => { L = LIBS[+e.target.value]; cur = 0; build(); };
+if (pick) pick.onchange = e => {
+  L = LIBS[+e.target.value];
+  ai = Math.min(ai, L.frames.length - 1);
+  document.getElementById('a').max = String(L.frames.length - 1);
+  cur = 0; build();
+};
 document.getElementById('a').max = String(L.frames.length - 1);
-preload();
 build();
 </script>
 """
@@ -207,7 +278,9 @@ def load(path, out_dir, embed=False):
     `embed` writes the PNGs into the page as data URLs. That is the whole
     sweep in one file, which is what an embedded viewer in a deck needs and
     what a browser that refuses a relative path beside a local page needs,
-    at the cost of a third more bytes and all of them resident.
+    at the cost of a third more bytes and all of them resident. At the full
+    library that is hundreds of megabytes in one page, so it is off by
+    default and worth a thought before it is turned on.
     """
     with open(path) as fh:
         f = json.load(fh)

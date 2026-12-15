@@ -132,16 +132,22 @@ def arena_facts(maps, in_env, bin_area, alpha):
 # ---------------------------------------------------------------- picking
 
 def pick_cells(bank, per_scale, want=None):
-    """Cells to draw: a spread of effective area inside every scale.
+    """Cells to draw. Every one of them unless asked for fewer.
 
-    Taking the extremes of a scale would show two cells and call it a band;
-    taking consecutive indices would show one corner of the arena. Evenly
-    spaced picks through the scale's own size order show the range that
-    alpha has to work across.
+    `per_scale` 0 is the default and means the whole library, in index
+    order, because the question alpha has to answer is asked of every cell
+    and a sample cannot show which ones die first.
+
+    `per_scale` N takes N from each scale band, evenly spaced through that
+    band's own size order. Taking the extremes would show two cells and call
+    it a band; taking consecutive indices would show one corner of the
+    arena.
     """
     if want:
         return [int(c) for c in want]
     per = per_cell(bank)
+    if not per_scale:
+        return [int(c) for c in sorted(per['cell_index'])]
     size = ('area_eff_m2' if 'area_eff_m2' in per.columns else 'area_env_m2')
     out = []
     for sc in sorted(per['scale'].unique()):
@@ -182,19 +188,25 @@ def draw_clipped(ax, m2d, G, lobes, alpha, gamma=0.5):
     where it lands on the floor. The fitted ellipse stays on top so the
     drawn field and the clip can be compared at a glance.
     """
-    img = np.where(G['in_env'], m2d, np.nan)
-    peak = float(np.nanmax(img)) if np.isfinite(img).any() else 0.0
-    norm = matplotlib.colors.PowerNorm(gamma, vmin=0.0,
-                                       vmax=peak if peak > 0 else 1.0)
+    vals = np.where(G['in_env'], m2d, 0.0)
+    peak = float(vals.max())
     ext = (G['x_edges'][0], G['x_edges'][-1],
            G['y_edges'][0], G['y_edges'][-1])
-    kw = dict(origin='lower', cmap='magma', interpolation='nearest',
-              norm=norm, extent=ext)
-    ax.imshow(img.T, alpha=GHOST_ALPHA, **kw)
     thr = alpha * peak
-    ax.imshow(np.where(img >= thr, img, np.nan).T, **kw)
+    # ONE imshow, not two. A faint whole map under a solid clipped one is
+    # the same picture as a single RGBA whose alpha is GHOST_ALPHA below the
+    # cut and 1 above it, and at 1793 cells x 10 alphas the second draw per
+    # panel was 18,000 of them.
+    norm = matplotlib.colors.PowerNorm(gamma, vmin=0.0,
+                                       vmax=peak if peak > 0 else 1.0)
+    rgba = matplotlib.colormaps['magma'](norm(vals))
+    keep = vals >= thr if peak > 0 else np.zeros_like(vals, dtype=bool)
+    rgba[..., 3] = np.where(G['in_env'],
+                            np.where(keep, 1.0, GHOST_ALPHA), 0.0)
+    ax.imshow(np.transpose(rgba, (1, 0, 2)), origin='lower',
+              interpolation='nearest', extent=ext)
     if peak > 0:
-        ax.contour(G['xc'], G['yc'], (np.nan_to_num(img) >= thr).T.astype(float),
+        ax.contour(G['xc'], G['yc'], keep.T.astype(float),
                    levels=[0.5], colors=CONTOUR_COLOR, linewidths=0.7)
     for _, r in lobes.iterrows():
         ax.add_patch(Ellipse((r['centroid_x'], r['centroid_y']),
@@ -257,11 +269,14 @@ def main():
     ap.add_argument('--bank', default=None)
     ap.add_argument('--alphas', default='0.05:0.50:0.05',
                     help='lo:hi:step or a comma list (default 0.05:0.50:0.05)')
-    ap.add_argument('--per-scale', type=int, default=12,
-                    help='cells drawn per scale band (default 12)')
+    ap.add_argument('--per-scale', type=int, default=0,
+                    help='cells drawn per scale band; 0, the default, draws '
+                         'every cell in the library')
     ap.add_argument('--cells', default=None,
                     help='explicit comma list, overrides --per-scale')
-    ap.add_argument('--tile-px', type=int, default=200)
+    ap.add_argument('--tile-px', type=int, default=120,
+                    help='sprite tile, square (default 120). At 1793 cells\n'
+                         'that is a 5160 px sheet and about 13 MB an alpha')
     ap.add_argument('--cols', type=int, default=0, help='0 = square-ish')
     ap.add_argument('--gamma', type=float, default=0.5)
     ap.add_argument('--subsample', type=int, default=None)
@@ -320,6 +335,7 @@ def main():
         a_eff = (float(area_eff[int(c)]) if area_eff is not None
                  else float(r.get('area_eff_m2', float('nan'))))
         static.append(dict(cell=int(c), scale=int(r['scale']),
+                           lobes=int(r.get('n_lobes', 1)),
                            r_env=round(float(r['radius_env_m']), 2),
                            a_env=round(a_env, 2), a_eff=round(a_eff, 1),
                            spread=round(a_eff * LN2 / max(a_env, 1e-9), 1)))
@@ -347,7 +363,9 @@ def main():
     out = f'{out_dir}/{name}_alpha_facts.json'
     with open(out, 'w') as fh:
         json.dump(facts, fh, separators=(',', ':'))
+    total = sum(os.path.getsize(f'{out_dir}/{fr["sprite"]}') for fr in frames)
     print(f'  facts -> {out}', flush=True)
+    print(f'  {len(frames)} sprites, {total/1e6:.0f} MB to copy', flush=True)
     print(f'\ncopy {len(alphas)} sprites + the json, then build the page:\n'
           f'  python analysis/alpha_viewer.py --facts '
           f'<dir>/{name}_alpha_facts.json', flush=True)

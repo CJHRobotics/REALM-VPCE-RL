@@ -34,7 +34,7 @@
 # ------------------------------------------------------------- SLURM header
 #SBATCH --job-name=alphasweep
 #SBATCH --partition=general
-#SBATCH --time=02:00:00
+#SBATCH --time=10:00:00
 #SBATCH --nodes=1
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=32G
@@ -51,9 +51,11 @@
 # 100 MB, and it is rebuilt per alpha rather than stacked.
 #
 # Time: the readout is seconds on any of those cards. The rest is matplotlib,
-# single-threaded, at (cells drawn) x (alphas) panels -- 60 x 10 by default,
-# a third of what cell_field_maps.sh draws. The 2 h is headroom for
-# --per-scale on a large library.
+# single-threaded, at (cells drawn) x (alphas) panels. The default draws
+# EVERY cell, so at 1793 cells and ten alphas that is 17,930 panels against
+# the 3,586 cell_field_maps.sh draws, and the 2 h that job runs in does not
+# cover it. Each panel is one composited imshow plus one contour.
+# --per-scale N cuts it to N x 5 x (alphas) if a sample will do.
 # --------------------------------------------------------------------------
 
 set -euo pipefail
