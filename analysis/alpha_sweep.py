@@ -69,7 +69,7 @@ from scipy import ndimage                                      # noqa: E402
 from cell_field_maps import (ELLIPSE_COLOR, demo_maps,         # noqa: E402
                              response_maps)
 from realm_tools.place_cell_lib.field_bank import per_cell     # noqa: E402
-from realm_tools.place_cell_lib.rules import LN2               # noqa: E402
+from realm_tools.place_cell_lib.rules import LN2, field_shape   # noqa: E402
 
 # The clipped-away response, still drawn but faint. Blanking it would make
 # every alpha look like a clean field and hide the thing being measured:
@@ -179,14 +179,58 @@ def demo_stack(arena, bank, cells):
 
 # --------------------------------------------------------------- one tile
 
-def draw_clipped(ax, m2d, G, lobes, alpha, gamma=0.5):
+# Below three bins a second moment is not defined -- field_shape itself
+# falls back to a circle -- so a component that small gets no ellipse. It is
+# the discretisation limit of the fit, not a tuning choice: at a high alpha a
+# fragmenting field genuinely has nothing left to describe, and drawing a
+# round blob over two bins would assert a shape that was never measured.
+MIN_ELLIPSE_BINS = 3
+
+
+def ellipses_from_mask(keep, G):
+    """One ellipse per region the clip leaves, fitted to that region.
+
+    The same second-moment fit the rules apply (`field_shape`) and the same
+    8-connectivity `split_subfields` uses, so an ellipse here is built the
+    way the bank's was -- only from the mask the clip at THIS alpha leaves,
+    rather than from the one the fit measured at ACT_THRESH.
+
+    At alpha = ACT_THRESH the two therefore agree, which is the check that
+    this is the same estimator. Away from it they must not: the bank's
+    ellipse describes a field the frame is not showing.
+
+    Returns [(cx, cy, a, b, theta)], largest region first.
+    """
+    out = []
+    if not keep.any():
+        return out
+    lab, n = ndimage.label(keep, structure=np.ones((3, 3), dtype=int))
+    if n == 0:
+        return out
+    sizes = np.bincount(lab.ravel())[1:]
+    for i in np.argsort(sizes)[::-1]:
+        if sizes[i] < MIN_ELLIPSE_BINS:
+            break                       # sorted, so the rest are smaller
+        sh = field_shape(lab == (i + 1), G)
+        if sh['a'] > 0 and sh['b'] > 0 and np.isfinite(sh['cx']):
+            out.append((sh['cx'], sh['cy'], sh['a'], sh['b'], sh['theta']))
+    return out
+
+
+def draw_clipped(ax, m2d, G, lobes, alpha, gamma=0.5, fit_ellipse=False):
     """The map, the part of it a clip at `alpha` keeps, and its boundary.
 
     Three layers, because the question is what the cut removes and a picture
     of the survivor alone cannot answer it. The faint layer is the whole
     measured response; the solid layer is what survives; the line is r_i
-    where it lands on the floor. The fitted ellipse stays on top so the
-    drawn field and the clip can be compared at a glance.
+    where it lands on the floor.
+
+    THE ELLIPSE IS REFITTED TO WHAT THE CLIP LEAVES, per frame. It used to
+    be the bank's, which is measured once at ACT_THRESH and does not move
+    with alpha, so every frame away from that one drew the field's 50%
+    description over a region of some other size -- the ellipse and the
+    contour under it were answering different questions. `fit_ellipse`
+    restores the bank's for a direct comparison of the two.
     """
     vals = np.where(G['in_env'], m2d, 0.0)
     peak = float(vals.max())
@@ -208,13 +252,16 @@ def draw_clipped(ax, m2d, G, lobes, alpha, gamma=0.5):
     if peak > 0:
         ax.contour(G['xc'], G['yc'], keep.T.astype(float),
                    levels=[0.5], colors=CONTOUR_COLOR, linewidths=0.7)
-    for _, r in lobes.iterrows():
-        ax.add_patch(Ellipse((r['centroid_x'], r['centroid_y']),
-                             width=2 * r['semi_major_m'],
-                             height=2 * r['semi_minor_m'],
-                             angle=np.degrees(r['orientation_rad']),
-                             facecolor='none', edgecolor=ELLIPSE_COLOR,
-                             lw=0.9, zorder=3))
+    if fit_ellipse:
+        ells = [(r['centroid_x'], r['centroid_y'], r['semi_major_m'],
+                 r['semi_minor_m'], r['orientation_rad'])
+                for _, r in lobes.iterrows()]
+    else:
+        ells = ellipses_from_mask(keep, G)
+    for cx, cy, a_ax, b_ax, th in ells:
+        ax.add_patch(Ellipse((cx, cy), width=2 * a_ax, height=2 * b_ax,
+                             angle=np.degrees(th), facecolor='none',
+                             edgecolor=ELLIPSE_COLOR, lw=0.9, zorder=3))
     ax.set_xticks([])
     ax.set_yticks([])
     ax.set_aspect('equal')
@@ -224,7 +271,8 @@ def draw_clipped(ax, m2d, G, lobes, alpha, gamma=0.5):
         s.set_visible(False)
 
 
-def render_sprite(maps, G, bank, cells, out, alpha, tile_px, cols, gamma=0.5):
+def render_sprite(maps, G, bank, cells, out, alpha, tile_px, cols, gamma=0.5,
+                  fit_ellipse=False):
     """One PNG of uniform, gap-free tiles, sliced by the page's CSS.
 
     Every alpha gets the same cells in the same slots, so the viewer swaps
@@ -245,7 +293,7 @@ def render_sprite(maps, G, bank, cells, out, alpha, tile_px, cols, gamma=0.5):
         ax = axes[n // cols][n % cols]
         ax.axis('on')
         draw_clipped(ax, maps[n], G, by_cell.get(int(c), empty), alpha,
-                     gamma=gamma)
+                     gamma=gamma, fit_ellipse=fit_ellipse)
     fig.savefig(out, dpi=dpi, transparent=True)
     plt.close(fig)
     return rows
@@ -279,6 +327,11 @@ def main():
                          'that is a 5160 px sheet and about 13 MB an alpha')
     ap.add_argument('--cols', type=int, default=0, help='0 = square-ish')
     ap.add_argument('--gamma', type=float, default=0.5)
+    ap.add_argument('--fit-ellipse', action='store_true',
+                    help="draw the bank's ellipse, measured once at "
+                         'ACT_THRESH, instead of refitting it to what the '
+                         'clip leaves at each alpha. The old behaviour, kept '
+                         'for comparing the fit against the cut')
     ap.add_argument('--subsample', type=int, default=None)
     ap.add_argument('--no-gpu', action='store_true')
     ap.add_argument('--out-dir', default=None)
@@ -345,7 +398,8 @@ def main():
         tag = f'{int(round(a * 1000)):03d}'
         sprite = f'{out_dir}/{name}_alpha{tag}_sprite.png'
         rows = render_sprite(shown, G, bank, cells, sprite, a,
-                             args.tile_px, cols, gamma=args.gamma)
+                             args.tile_px, cols, gamma=args.gamma,
+                             fit_ellipse=args.fit_ellipse)
         env = arena_facts(allmaps, in_env, bin_area, a)
         cf = [clip_facts(shown[n], in_env, bin_area, a)
               for n in range(len(cells))]
@@ -358,6 +412,9 @@ def main():
 
     facts = dict(arena=args.arena + (' (DEMO)' if args.demo else ''),
                  name=name, n_loc=n_loc, demo=bool(args.demo),
+                 # Which ellipse the sprites carry, so a page cannot be read
+                 # as the other kind of sweep.
+                 ellipse=('fit' if args.fit_ellipse else 'clipped'),
                  n_cells=int(len(allmaps)), tile_px=args.tile_px,
                  cols=cols, rows=rows, cells=static, frames=frames)
     out = f'{out_dir}/{name}_alpha_facts.json'

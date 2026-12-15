@@ -31,7 +31,8 @@ import matplotlib                                              # noqa: E402
 matplotlib.use('Agg')
 
 from alpha_sweep import (arena_facts, clip_facts,              # noqa: E402
-                         parse_alphas, pick_cells)
+                         ellipses_from_mask, parse_alphas, pick_cells)
+from realm_tools.place_cell_lib.rules import field_shape       # noqa: E402
 
 BIN = 0.1
 SIGMA = 2.0
@@ -231,6 +232,84 @@ def test_every_sprite_has_the_same_layout():
                  for f in sorted(os.listdir(d)) if f.endswith('_sprite.png')}
         assert len(sizes) == 1, sizes
     return f'every alpha renders one {sizes.pop()} sheet'
+
+
+def _grid(n=240, span=6.0):
+    xc = np.linspace(-span, span, n)
+    yc = np.linspace(-span, span, n)
+    bin_m = xc[1] - xc[0]
+    return dict(xc=xc, yc=yc, bin_area=bin_m ** 2,
+                in_env=np.ones((n, n), dtype=bool)), xc, yc
+
+
+def _tilted_gaussian(xc, yc, sx=1.2, sy=0.5, deg=30.0):
+    XX, YY = np.meshgrid(xc, yc, indexing='ij')
+    t = math.radians(deg)
+    u = math.cos(t) * XX + math.sin(t) * YY
+    v = -math.sin(t) * XX + math.cos(t) * YY
+    return np.exp(-(u ** 2 / (2 * sx ** 2) + v ** 2 / (2 * sy ** 2)))
+
+
+def test_the_sweep_ellipse_is_the_fit_estimator():
+    """At alpha = ACT_THRESH it must reproduce field_shape exactly.
+
+    The sweep refits the ellipse to whatever the clip leaves. If that is a
+    different estimator from the one the bank was built with, the sweep and
+    the bank stop being comparable and the frame at 0.5 silently disagrees
+    with the library it came from.
+    """
+    G, xc, yc = _grid()
+    resp = _tilted_gaussian(xc, yc)
+    keep = resp >= 0.5 * resp.max()
+    want = field_shape(keep, G)
+    got = ellipses_from_mask(keep, G)
+    assert len(got) == 1, f'{len(got)} ellipses for one blob'
+    cx, cy, a, b, th = got[0]
+    for name, g, w in (('a', a, want['a']), ('b', b, want['b']),
+                       ('theta', th, want['theta'])):
+        assert abs(g - w) < 1e-12, (name, g, w)
+    return 'identical to field_shape on the same mask'
+
+
+def test_the_sweep_ellipse_tracks_the_clip():
+    """It must grow as alpha falls -- the bank's does not move at all."""
+    G, xc, yc = _grid()
+    resp = _tilted_gaussian(xc, yc)
+    peak = resp.max()
+    prev, thetas = 0.0, []
+    for al in (0.8, 0.6, 0.5, 0.3, 0.1, 0.05):
+        (cx, cy, a, b, th), = ellipses_from_mask(resp >= al * peak, G)
+        assert a > prev, f'semi-major {a} did not grow below alpha {al}'
+        prev = a
+        thetas.append(math.degrees(th) % 180.0)
+    # One Gaussian has one orientation, whatever the cut.
+    assert max(thetas) - min(thetas) < 1.5, thetas
+    # And the axis ratio is the Gaussian's, not the cut's.
+    assert abs(a / b - 1.2 / 0.5) < 0.05, a / b
+    return f'semi-major 0.80 -> {prev:.2f} m as alpha falls, axis ratio held'
+
+
+def test_each_lobe_of_a_clipped_field_gets_its_own_ellipse():
+    G, xc, yc = _grid()
+    XX, YY = np.meshgrid(xc, yc, indexing='ij')
+    resp = np.maximum(
+        np.exp(-((XX - 2.5) ** 2 + YY ** 2) / (2 * 0.45 ** 2)),
+        np.exp(-((XX + 2.5) ** 2 + YY ** 2) / (2 * 0.30 ** 2)))
+    got = ellipses_from_mask(resp >= 0.5 * resp.max(), G)
+    assert len(got) == 2, f'{len(got)} ellipses for two lobes'
+    assert got[0][2] >= got[1][2], 'not largest first'
+    assert abs(abs(got[0][0]) - 2.5) < 0.1, got[0][0]
+    return 'two lobes, two ellipses, largest first'
+
+
+def test_a_clip_that_leaves_nothing_draws_nothing():
+    """No ellipse rather than a fabricated one, and no crash."""
+    G, _, _ = _grid(n=60)
+    assert ellipses_from_mask(np.zeros((60, 60), dtype=bool), G) == []
+    speck = np.zeros((60, 60), dtype=bool)
+    speck[10, 10] = speck[10, 11] = True
+    assert ellipses_from_mask(speck, G) == [], 'a 2-bin speck got an ellipse'
+    return 'empty mask and a sub-three-bin speck both give no ellipse'
 
 
 def main():

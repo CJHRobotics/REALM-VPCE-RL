@@ -292,8 +292,12 @@ def demo_maps(arena, bank, cell):
     edges = np.arange(-radius, radius + bin_m, bin_m)
     xc = yc = 0.5 * (edges[:-1] + edges[1:])
     GX, GY = np.meshgrid(xc, yc, indexing='ij')
+    # bin_area as well as bin_m, so this grid satisfies the same contract
+    # as _grid_setup's: field_shape and anything else that measures an area
+    # reads bin_area, and a demo grid missing it fails only on the paths
+    # that happen to call them.
     G = dict(gx=len(xc), gy=len(yc), xc=xc, yc=yc, x_edges=edges,
-             y_edges=edges, bin_m=bin_m,
+             y_edges=edges, bin_m=bin_m, bin_area=bin_m ** 2,
              in_env=(GX ** 2 + GY ** 2) <= radius ** 2, GX=GX, GY=GY)
     lobes = bank[bank['cell_index'] == cell]
     r = lobes.iloc[0]
