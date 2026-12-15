@@ -129,6 +129,37 @@ TURN = float(os.environ.get('REALM_TURN', 0.0))
 # -0.01 to -0.03; this is here so it can be swept without an edit.
 STEP_COST = float(os.environ.get('REALM_STEP_COST', -0.03))
 SEED = int(os.environ.get('REALM_SEED', 0))
+# THE FIELD BOUNDARY THE ENCODER ENFORCES. A cell is silent where its
+# response is below ALPHA of its own peak, which is the standard RBF place
+# cell, silent outside a radius and Gaussian inside it. 0 is off, and off
+# is what every run before 2026-12-15 did: the Gaussian ran to the wall and
+# the row normalization shared out the tails, so the median state had 93 of
+# 1793 cells carrying half the mass and 57% of it on cells centred more
+# than 5 m away.
+#
+# Measured over both r = 10 libraries, counting over every cell and over
+# the floor rather than over a path:
+#
+#   alpha   cells covering a point   floor no cell reaches
+#   0.05            168                     2.8%
+#   0.10             70                     2.8%
+#   0.20             21                     2.9%
+#   0.30             11                     3.4%
+#   0.50              5                     6.4%
+#
+# The 2.8% is a coverage gap in the library itself and does not move until
+# 0.25, so alpha buys sparsity for nothing up to there. Above 0.3 it starts
+# costing floor, and a position no cell reaches is one the policy cannot
+# tell from any other such position.
+#
+# NEEDS peak_response IN THE ENSEMBLE. Libraries fitted before the change
+# do not have it; slurm/ensemble_peaks.sh adds it without a refit.
+ALPHA = float(os.environ.get('REALM_ALPHA', 0.0))
+# 'hard' zeroes below the level, which is the published form and what the
+# drawn field already means. 'soft' subtracts and rectifies, so a cell
+# rises from zero at the boundary instead of appearing at alpha of its
+# peak. See place_cells.apply_clip.
+CLIP = os.environ.get('REALM_CLIP', 'hard')
 EVAL_ONLY = os.environ.get('REALM_EVAL_ONLY', '0') == '1'
 MAX_EPISODES = int(os.environ.get('REALM_MAX_EPISODES', 1000))
 ESR_THRESHOLD = float(os.environ.get('REALM_ESR_THRESHOLD', 1.0))
@@ -154,9 +185,15 @@ LOG_EVERY = int(os.environ.get('REALM_LOG_EVERY', 10))
 # plus the optimiser diagnostics worth keeping on the slower cadence.
 # Set this to 1 to get the table back alongside.
 SB3_VERBOSE = int(os.environ.get('REALM_SB3_VERBOSE', 0))
+# _a20 for alpha 0.20, as _shaped is there for shaping: without it the
+# first clipped run would overwrite the unclipped one it is meant to be
+# compared against, and the only record of which is which would be the job
+# log.
 TAG = os.environ.get(
     'REALM_RUN_TAG',
-    f'{MAZE}_{ALGO.lower()}_s{SEED}' + ('_shaped' if SHAPING else ''))
+    f'{MAZE}_{ALGO.lower()}_s{SEED}' + ('_shaped' if SHAPING else '')
+    + (f'_a{round(ALPHA * 100):02d}' if ALPHA else '')
+    + ('_soft' if ALPHA and CLIP == 'soft' else ''))
 
 OUT_DIR = f'data/vpce/rl_runs/{TAG}'
 os.makedirs(OUT_DIR, exist_ok=True)
@@ -181,9 +218,10 @@ if not os.path.exists(ENSEMBLE):
     sys.exit(1)
 
 # --- the pieces -----------------------------------------------------------
-observer = VpceObserver(ENSEMBLE)
+observer = VpceObserver(ENSEMBLE, alpha=ALPHA, clip=CLIP)
 print(f'observation: {observer.n_cells} place cells over '
       f'{", ".join(observer.channels)}', flush=True)
+print(f'             {observer.describe_clip()}', flush=True)
 
 # Checked before the robot is built, because it is the cheap failure. A
 # mismatch here means the ensemble and this arena's dataset do not belong
@@ -252,6 +290,11 @@ with open(f'{OUT_DIR}/config.json', 'w') as f:
                    step_ceiling=TIMESTEPS, max_steps=MAX_STEPS,
                    teleport=TELEPORT, shaping=SHAPING, turn=TURN,
                    step_cost=STEP_COST, seed=SEED,
+                   # Read back by eval_agent and mask_probe. A replay at a
+                   # different alpha feeds the policy a distribution it was
+                   # never trained on, in the right shape and range, and
+                   # nothing downstream would notice.
+                   alpha=ALPHA, clip=CLIP,
                    tag=TAG,
                    # Recorded so a run can be reproduced, and so a sweep
                    # can be checked for having held them constant. The

@@ -117,6 +117,13 @@ if os.path.exists(f'{RUN_DIR}/config.json'):
 
 ENSEMBLE = os.environ.get('REALM_ENSEMBLE') or cfg.get(
     'ensemble', f'data/vpce/place_fields/{MAZE}_visual.h5')
+# FROM THE RUN, not from a default. The policy learned one input
+# distribution; replaying it through an observer with a different boundary
+# feeds it vectors it never saw, correctly shaped and correctly ranged,
+# with nothing to notice. REALM_ALPHA overrides, for a deliberate
+# comparison.
+ALPHA = float(os.environ.get('REALM_ALPHA', cfg.get('alpha', 0.0) or 0.0))
+CLIP = os.environ.get('REALM_CLIP', cfg.get('clip', 'hard') or 'hard')
 
 if not os.path.exists(ENSEMBLE):
     die(f'ERROR: no ensemble at {ENSEMBLE}',
@@ -140,7 +147,8 @@ if cfg:
           f'{cfg.get("seed", "?")}, teleport={cfg.get("teleport", "?")}',
           flush=True)
 
-observer = VpceObserver(ENSEMBLE)
+observer = VpceObserver(ENSEMBLE, alpha=ALPHA, clip=CLIP)
+print(f'observation: {observer.describe_clip()}', flush=True)
 print(f'observation: {observer.n_cells} place cells over '
       f'{", ".join(observer.channels)}', flush=True)
 

@@ -119,6 +119,13 @@ if os.path.exists(f'{RUN_DIR}/config.json'):
 
 ENSEMBLE = os.environ.get('REALM_ENSEMBLE') or cfg.get(
     'ensemble', f'data/vpce/place_fields/{MAZE}_visual.h5')
+# FROM THE RUN, not from a default. The policy learned one input
+# distribution; replaying it through an observer with a different boundary
+# feeds it vectors it never saw, correctly shaped and correctly ranged,
+# with nothing to notice. REALM_ALPHA overrides, for a deliberate
+# comparison.
+ALPHA = float(os.environ.get('REALM_ALPHA', cfg.get('alpha', 0.0) or 0.0))
+CLIP = os.environ.get('REALM_CLIP', cfg.get('clip', 'hard') or 'hard')
 BANK = ENSEMBLE[:-3] + '_bank.csv' if ENSEMBLE.endswith('.h5') else ''
 
 if not os.path.exists(ENSEMBLE):
@@ -147,7 +154,9 @@ SAVE_PANO = os.environ.get('REALM_SAVE_PANO', '1') == '1'
 PANO_QUALITY = int(os.environ.get('REALM_PANO_QUALITY', 88))
 PANO_DIR = f'{OUT_DIR}/pano'
 
-observer = VpceObserver(ENSEMBLE, keep_images=SAVE_PANO)
+observer = VpceObserver(ENSEMBLE, keep_images=SAVE_PANO,
+                        alpha=ALPHA, clip=CLIP)
+print(f'observation: {observer.describe_clip()}', flush=True)
 # The join every number in this output hangs off, so it raises rather than
 # returning a frame whose row k is not cell k. That failure is silent
 # otherwise: a positional lookup into a lobe bank returns another cell's
@@ -318,6 +327,11 @@ np.savez_compressed(
 
 with open(f'{OUT_DIR}/config.json', 'w') as f:
     json.dump(dict(run=TAG, arena=MAZE, algo=ALGO, ensemble=ENSEMBLE,
+                   # The boundary these observations were taken under. The
+                   # analysis reads observations.npz without the ensemble,
+                   # so without this nothing in it says whether the vectors
+                   # are clipped.
+                   alpha=ALPHA, clip=CLIP,
                    bank=BANK, drive=DRIVE, max_steps=MAX_STEPS,
                    mask_l1=L1, mask_steps=OPT_STEPS, mask_reference=REF,
                    mask_cap=CAP, n_states=len(step_rows),

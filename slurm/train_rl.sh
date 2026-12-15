@@ -15,6 +15,19 @@
 #   REALM_TIMESTEPS=200000 sbatch slurm/train_rl.sh circ_lm8_r10
 #   REALM_ALGO=PPO REALM_SEED=1 sbatch slurm/train_rl.sh circ_lm8_r10
 #   REALM_MAX_EPISODES=3000 sbatch slurm/train_rl.sh circ_lm8_r10
+#   REALM_ALPHA=0.20 sbatch slurm/train_rl.sh circ_lm10_r10_o10_tex
+#
+# REALM_ALPHA is the field boundary the encoder enforces: a cell is silent
+# where its response is below that fraction of its own peak, which is the
+# standard RBF place cell, silent outside a radius and Gaussian inside it.
+# 0, the default, is no clip and is what every run before 2026-12-15 did.
+# The tag picks up _a20, so a clipped run does not overwrite the unclipped
+# one it is there to be compared against.
+#
+# It needs a per-cell peak in the ensemble. Libraries fitted before the
+# change do not carry one; add it without a refit, once per library:
+#
+#   sbatch slurm/ensemble_peaks.sh circ_lm10_r10_o10_tex
 #   sbatch --exclusive slurm/train_rl.sh circ_lm8_r10   # when a run came back slow
 #
 # LEAVE REALM_DEVICE ALONE for this job. It defaults to cpu, which passes no
@@ -105,71 +118,83 @@
 # -- container/README.md measures a 10x spread between the slow and fast
 # nodes -- it is contention, from whatever else was on GPU4 at the time.
 #
-# `sbatch --exclusive slurm/train_rl.sh ...` is the answer when a run comes
-# back slow. It is not the default because it holds a whole GPU node and
-# queues accordingly, and most runs do not need it.
+# TWO WEBOTS JOBS ON ONE NODE INTERFERE, and --gres=gpu:1080Ti:1 does not
+# keep them apart: the 1080 Ti nodes carry FOUR cards in 32 cores (GPU22
+# carries eight in 40), so four of these fit on one node by GRES alone.
+#
+# Two separate symptoms, and they are not the same problem.
+#
+#   SLOW. Job 637610 on GPU4 ran at 24 SECONDS per environment step against
+#   0.10 s for the same arena two days earlier: 234x, on identical code and
+#   an identical render path. That is not a node class --
+#   container/README.md measures a 10x spread between the slow and fast
+#   nodes -- it is contention from whatever else was on GPU4.
+#
+#   CRASHED. Training completes, and the job then dies in the final-paths
+#   phase when the OTHER Webots job on the node finishes. Unresolved as of
+#   2026-12-15.
+#
+#   What is known without a log. rl_agent.py wraps that whole phase -- the
+#   deterministic rollouts, the path figure and the learning curve -- in
+#   `except Exception`, and a caught error prints a WARNING and still
+#   writes result.json. A job that DIES there therefore did not raise, it
+#   took a signal or was killed, which rules out the ordinary suspects: a
+#   corrupt shared matplotlib font cache under the auto-mounted $HOME, a
+#   half-written file, a bad path. What is left is a native fault in the
+#   GL or Qt stack, Webots quitting and taking the controller with it
+#   (quit_on_crash), or the cgroup OOM killer.
+#
+#   The log tells them apart. A Python traceback means none of the above
+#   and the except was bypassed; `Killed` or exit 137 is OOM against
+#   --mem; a bare exit whose last line is Webots' own means the simulator
+#   went first; `TIMED OUT` is the WEBOTS_TIMEOUT path and not a crash at
+#   all. Capture both %x-%j.out and .err from the job that died AND from
+#   the one that finished just before it -- the pair is the evidence,
+#   since the claim is about one ending while the other was running.
+#
+# `sbatch --exclusive slurm/train_rl.sh ...` is the answer for both, and it
+# is deliberately NOT the default: it reserves the whole node, which keeps
+# off unrelated jobs that were never the problem. SLURM has no narrower
+# node-level guard -- there is no way to say "no second job of this kind
+# here" without an admin-defined gres or license -- so the choice is the
+# whole node or nothing, and nothing is the default.
 #SBATCH --mem=32G
 #SBATCH --gres=gpu:1080Ti:1
-#SBATCH --exclude=GPU9,GPU22
 #
-# THE EXCLUSION IS BROKEN NODES, NOT CARD CAPABILITY. GPU9 and GPU22 cannot
-# resolve this account: singularity calls getpwuid() and stops with "unknown
-# userid 2281533" before loading anything, so no container runs there at all.
-# Measured 2026-11-30, every section of gl_probe.sh failed on both (jobs
-# 650497, 650498) while GPU3, GPU4, GPU6 and GPU8 ran the same .sif from the
-# same NFS path.
+# GPU9 AND GPU22 WERE EXCLUDED HERE UNTIL 2026-12-15, when the line was
+# lifted on the report that both resolve this account again, putting the
+# 1080 Ti pool back to six nodes. The re-check is at the end of this note.
+# They could not: singularity calls getpwuid() and stopped with "unknown
+# userid 2281533" before loading anything, so no container ran there at all,
+# measured 2026-11-30 with every section of gl_probe.sh failing on both
+# (jobs 650497, 650498) while GPU3, GPU4, GPU6 and GPU8 ran the same .sif
+# from the same NFS path.
 #
-# IT WAS REMOVED ON 2026-12-01 AND PUT BACK THE SAME DAY. Do not remove it
-# again without reading this, because the argument for removing it is a good
-# one and it is wrong.
-#
-# The argument: check_account() already covers these nodes, and covers them
-# better than an exclusion does. It is the first thing preflight() runs, it
-# runs on the HOST before singularity is invoked, and it exits naming the
-# node. So a job that lands on a broken node costs a resubmit rather than a
-# walltime, and excluding on top of a guard that cheap only narrows the
-# queue. All true.
-#
-# What it misses is WHICH node SLURM picks. These nodes are broken, not
-# busy, so they sit IDLE -- and an idle node is the one the scheduler
-# reaches for first. Of the five 32-core 1080 Ti nodes on 2026-12-01, GPU3
-# and GPU6 were fully allocated, GPU4 was at 16/32, and the only two idle
-# were GPU8 and GPU9. Submitting two collections to run in parallel put one
-# on GPU8 and one on GPU9, where it died in seconds (job 652391). The
-# failure is cheap per job but it is not occasional: it is every submission,
-# and it reliably kills the job you wanted running. A cheap failure that
-# happens every time is just a broken node you have chosen to keep in the
-# pool.
-#
-# THE CAUSE IS KNOWN, and it is nsswitch drift between nodes rather than
-# anything to do with this repo, the image, or AD being down. Measured
-# 2026-12-01, jobs 652406 and 652408:
+# The cause was nsswitch drift between nodes, not Kerberos, not AD and
+# nothing to do with this repo (jobs 652406, 652408):
 #
 #     GPU8   passwd: files slurm         <- resolves
-#     GPU9   passwd: files sss systemd   <- does not
+#     GPU9   passwd: files sss systemd   <- did not
 #
-# The working nodes resolve accounts through nss_slurm, which reads the user
-# out of the job credential slurmd is already holding, so they never ask AD
-# at all. GPU9 and GPU22 were left on the stock SSSD path, and SSSD is not
-# answering there. `id` shows it exactly: GPU8 prints
-# uid=2281533(chamilton4@forest.usf.edu) with every group named, GPU9 prints
-# the same uid and gids as bare numbers. SLURM is delivering the right uid,
-# gid and supplementary groups on both -- only the mapping to names is
-# missing.
+# The working nodes read the user out of the job credential slurmd is
+# already holding and never ask AD. GPU9 and GPU22 were left on the stock
+# SSSD path with SSSD not answering, so SLURM delivered the right uid, gid
+# and supplementary groups and only the mapping to names was missing.
 #
-# So the fix is one line per node, making /etc/nsswitch.conf match the
-# working ones, and not a Kerberos or domain-join investigation. Worth
-# stating in the ticket: the two cost very different amounts of admin time.
-# It breaks every container job on those machines, not just this one.
+# WHY A CHEAP FAILURE WAS WORTH AN EXCLUSION, which is the part to remember
+# if this returns. check_account() in preflight() catches it on the host
+# before singularity is invoked and exits naming the node, so landing on a
+# broken node cost a resubmit and not a walltime. But broken nodes are idle
+# nodes, and an idle node is the one the scheduler reaches for first, so it
+# was not an occasional failure: it was every submission, and it reliably
+# killed the job you wanted running.
 #
-# To re-check, and to produce the comparison a ticket needs:
+# check_account() stays and is the guard either way. To re-check a node:
 #
 #     for N in GPU8 GPU9; do echo "=== $N ==="; srun --nodelist=$N \
 #       --gres=gpu:1080Ti:1 --time=00:02:00 bash -c \
 #       'id; getent passwd "$(id -u)" || echo FAILS; \
 #        grep -E "^(passwd|group):" /etc/nsswitch.conf'; done
-#
-# When GPU9 prints a name, this --exclude line should go.
 #
 # Two checks that LOOK diagnostic from inside a job and are not. `systemctl
 # is-active sssd` returns "Transport endpoint is not connected" on every
@@ -259,7 +284,16 @@ if [[ "${1:-}" == "--submit" ]]; then
         # ships 3.2, so the dry run on a laptop would silently differ.
         lower="$(echo "$algo" | tr 'A-Z' 'a-z')"
         for seed in $SEED_LIST; do
+            # REALM_RUN_TAG set here wins over the one the job builds, so
+            # the clip has to be spelled out or a swept alpha would write
+            # over the unclipped runs. The renderer is deliberately not in
+            # it: these tags predate the _vgl suffix and renaming them
+            # would orphan the comparisons already on disk.
             tag="${SUB_ARENA}_${lower}_s${seed}"
+            if awk -v a="${REALM_ALPHA:-0}" 'BEGIN { exit !(a + 0 > 0) }'; then
+                tag="${tag}_a$(awk -v a="${REALM_ALPHA}" 'BEGIN { printf "%02d", a * 100 + 0.5 }')"
+                [[ "${REALM_CLIP:-hard}" == "soft" ]] && tag="${tag}_soft"
+            fi
             sbatch --job-name="trainrl-${lower}-s${seed}" \
                 --export=ALL,REALM_ALGO="$algo",REALM_SEED="$seed",REALM_RUN_TAG="$tag" \
                 slurm/train_rl.sh "$SUB_ARENA"
@@ -314,7 +348,25 @@ case "${REALM_RENDER}" in
     software|'') ;;
     *) _RENDER_SUFFIX="_$(printf '%s' "$REALM_RENDER" | tr -cd '[:alnum:]')" ;;
 esac
-TAG="${REALM_RUN_TAG:-${ARENA}_$(echo "${REALM_ALGO:-PPO}" | tr 'A-Z' 'a-z')_s${REALM_SEED:-0}${_RENDER_SUFFIX}}"
+# THE CLIP IS IN THE TAG FOR THE SAME REASON THE RENDERER IS. _a50 for
+# REALM_ALPHA=0.5, and _soft on top when REALM_CLIP=soft, so a clipped run
+# lands beside the unclipped one it exists to be compared against instead
+# of over it. alpha 0 adds nothing, so every tag already on disk keeps its
+# name.
+#
+# rl_agent.py builds the same suffix for the case where the controller is
+# run by hand without this script. The two have to agree, and this one
+# wins whenever the job comes through here, because REALM_RUN_TAG is
+# exported below and the controller takes it as given.
+#
+# awk, not bash arithmetic: REALM_ALPHA is a fraction and $(( )) is integer
+# only, so 0.5 would be a syntax error rather than 50.
+_ALPHA_SUFFIX=''
+if awk -v a="${REALM_ALPHA:-0}" 'BEGIN { exit !(a + 0 > 0) }'; then
+    _ALPHA_SUFFIX="_a$(awk -v a="${REALM_ALPHA}" 'BEGIN { printf "%02d", a * 100 + 0.5 }')"
+    [[ "${REALM_CLIP:-hard}" == "soft" ]] && _ALPHA_SUFFIX="${_ALPHA_SUFFIX}_soft"
+fi
+TAG="${REALM_RUN_TAG:-${ARENA}_$(echo "${REALM_ALGO:-PPO}" | tr 'A-Z' 'a-z')_s${REALM_SEED:-0}${_ALPHA_SUFFIX}${_RENDER_SUFFIX}}"
 export REALM_RUN_TAG="$TAG"
 OUT_DIR="data/vpce/rl_runs/$TAG"
 
@@ -368,6 +420,7 @@ echo "          averaged over the last ${REALM_ESR_WINDOW:-100} episodes"
 echo "Budget  : ${REALM_MAX_EPISODES:-1000} episodes   (${REALM_TIMESTEPS:-250000} steps as a backstop)"
 echo "Logging : a line every ${REALM_LOG_EVERY:-10} episodes, per start every ${REALM_ESR_WINDOW:-100}   (SB3 table: ${REALM_SB3_VERBOSE:-0})"
 echo "Teleport: ${REALM_TELEPORT:-1}   shaping=${REALM_SHAPING:-0}   turn=${REALM_TURN:-0}   step=${REALM_STEP_COST:--0.03}"
+echo "Clip    : alpha=${REALM_ALPHA:-0} ${REALM_CLIP:-hard}   (0 = the Gaussian runs to the wall)"
 echo "Image   : $SIF"
 # Recorded because it is provenance, not configuration: a dataset
 # collected under one renderer is not comparable with one collected
@@ -516,6 +569,8 @@ timeout --signal=TERM --kill-after=60 "$WEBOTS_TIMEOUT" \
     --env REALM_TURN="${REALM_TURN:-0}" \
     --env REALM_STEP_COST="${REALM_STEP_COST:--0.03}" \
     --env REALM_SEED="${REALM_SEED:-0}" \
+    --env REALM_ALPHA="${REALM_ALPHA:-0}" \
+    --env REALM_CLIP="${REALM_CLIP:-hard}" \
     --env REALM_EVAL_ONLY="${REALM_EVAL_ONLY:-0}" \
     --env REALM_MAX_EPISODES="${REALM_MAX_EPISODES:-1000}" \
     --env REALM_ESR_THRESHOLD="${REALM_ESR_THRESHOLD:-1.0}" \

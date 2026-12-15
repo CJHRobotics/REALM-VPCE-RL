@@ -83,6 +83,20 @@ if REPO not in sys.path:
 from realm_tools.place_cell_lib import channels as ch
 from realm_tools.place_cell_lib import rules as R
 from realm_tools.place_cell_lib.place_cells import VisualPlaceCellEnsemble
+
+
+def _peaks_or_none(bank_df, order):
+    """The per-cell peak for the ensemble, or None if it was not measured.
+
+    Writing NaN peaks would produce a library that loads, encodes
+    unclipped, and then silently returns an all-NaN observation the first
+    time anyone set an alpha on it. None refuses at `set_clip` instead,
+    with a message saying what to run.
+    """
+    if 'peak_response' not in bank_df.columns:
+        return None
+    peaks = bank_df['peak_response'].to_numpy()[order]
+    return None if not np.isfinite(peaks).all() else peaks
 from realm_tools.simulation_lib.arena_paths import arena_xml
 
 # Matches the collection job's lidar handling, so features assembled here are
@@ -374,6 +388,14 @@ def main():
         radii=bank_df['sigma_feature'].to_numpy()[order],
         channels=keys,
         scales=scales,
+        # Indexed by `order` exactly as the radii are: one representative
+        # row per unit. A cell's peak is a property of the cell, so its
+        # subfields all carry the same value and which row is taken does
+        # not matter. Without this the ensemble cannot be clipped, since
+        # nothing downstream holds the feature matrix the peak is measured
+        # over. alpha stays 0 here: the fit records the level, the run
+        # chooses whether to use it.
+        peaks=_peaks_or_none(bank_df, order),
     )
     ensemble.save(out_path, method=f'agglomerative(lam={args.lam:g})',
                   maze=args.arena)

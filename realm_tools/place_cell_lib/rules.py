@@ -1343,7 +1343,7 @@ def prepare_candidates(X, xy, env, D2_feat, feat_med, xy_med, cfg=None,
                 cand=cand, cand_mu=cand_mu, cand_sigma=cand_sigma,
                 parent=parent, children=children, depth=depth, count=count,
                 resp_all=resp_all, resp_a=resp_a, resp_b=resp_b,
-                area_eff=area_eff,
+                area_eff=area_eff, samp_peak=samp_peak,
                 area_min=area_min, area_max=area_max, r_min=r_min, r_max=r_max,
                 min_members=min_members, max_members=max_members)
 
@@ -1365,6 +1365,10 @@ def admit_fields(ctx, cfg=None, verbose=True):
                                       ctx['depth'], ctx['count'])
     resp_all, resp_a, resp_b = ctx['resp_all'], ctx['resp_a'], ctx['resp_b']
     area_eff_cand = ctx['area_eff']
+    # The largest response each candidate reaches over the samples. It is
+    # what ACT_THRESH is a fraction of, so it is the quantity a clip is set
+    # against, and until now it was computed and dropped.
+    samp_peak = ctx.get('samp_peak')
     feat_med = ctx['feat_med']
     area_min, area_max = ctx['area_min'], ctx['area_max']
     r_min, r_max = ctx['r_min'], ctx['r_max']
@@ -1545,6 +1549,12 @@ def admit_fields(ctx, cfg=None, verbose=True):
             n_subfields=int(n_sub[k]),
             depth=int(depth[nid]), n_members=int(count[nid]),
             sigma_feature=float(cand_sigma[clu[k]]),
+            # The cell's largest response over the samples, in raw RBF
+            # units. The field boundary is ACT_THRESH of it, and so is the
+            # clip the encoder applies: alpha * peak_response is an
+            # absolute level this cell's response is compared against.
+            peak_response=(float(samp_peak[clu[k]])
+                           if samp_peak is not None else float('nan')),
             # The position-free scale: the radius this member count implies
             # at the arena's mean density. Under SIZE_MEASURE='members' this
             # is the quantity admission actually used, so analysis asking how
@@ -1570,7 +1580,8 @@ def admit_fields(ctx, cfg=None, verbose=True):
     # well-formed, readable bank.csv with headers rather than an empty file.
     BANK_COLUMNS = ['node_id', 'subfield_id', 'n_subfields',
                     'n_selected_subfields', 'multifield',
-                    'depth', 'n_members', 'sigma_feature', 'radius_members_m',
+                    'depth', 'n_members', 'sigma_feature', 'peak_response',
+                    'radius_members_m',
                     'area_env_m2', 'radius_env_m', 'area_eff_m2',
                     'radius_eff_m', 'semi_major_m', 'semi_minor_m',
                     'elongation', 'orientation_rad', 'centroid_x', 'centroid_y',

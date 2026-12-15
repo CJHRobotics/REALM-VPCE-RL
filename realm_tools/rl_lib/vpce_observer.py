@@ -67,13 +67,30 @@ class VpceObserver:
         `last_images`, one per heading in THETAS. Off by default: only the
         mask probe wants them, and only so its figure can show the camera
         strip the activations actually came from.
+    alpha, clip : float, str
+        The field boundary the encoder enforces: a cell is silent where its
+        response is below `alpha` of its own peak. None, the default,
+        leaves whatever the ensemble file recorded, which is 0 for every
+        library fitted before 2026-12-15 and so is the old behaviour.
+        Passing a value overrides the file.
+
+        A RUN AND ITS ANALYSIS MUST AGREE ON THIS. The policy learned one
+        input distribution; replaying it through an observer with a
+        different alpha feeds it vectors it never saw, in the right shape
+        and the right range, with nothing to notice. The run's config.json
+        records alpha, and eval_agent and mask_probe read it from there
+        rather than defaulting.
     """
 
-    def __init__(self, ensemble, normalize='row', keep_images=False):
+    def __init__(self, ensemble, normalize='row', keep_images=False,
+                 alpha=None, clip=None):
         if isinstance(ensemble, str):
             ensemble = VisualPlaceCellEnsemble.load(ensemble)
         self.ensemble = ensemble
         self.normalize = normalize
+        if alpha is not None or clip is not None:
+            ensemble.set_clip(ensemble.alpha if alpha is None else alpha,
+                              ensemble.clip if clip is None else clip)
         # OFF for training, where 1.2 MB of frames held across a step buys
         # nothing. The mask probe turns it on because the figure it draws
         # has the camera strip at the top, and a second capture to get
@@ -82,6 +99,9 @@ class VpceObserver:
         # activations came from.
         self.keep_images = keep_images
         self.last_images = None
+        # Observations taken, and how many of them no cell answered at.
+        self.n_observations = 0
+        self.n_silent = 0
 
         if self.ensemble.channels is None or self.ensemble.scales is None:
             raise ValueError(
@@ -109,6 +129,31 @@ class VpceObserver:
     @property
     def n_cells(self):
         return self.ensemble.n_cells
+
+    @property
+    def alpha(self):
+        return self.ensemble.alpha
+
+    @property
+    def clip(self):
+        return self.ensemble.clip
+
+    @property
+    def silent_rate(self):
+        """Share of observations at which no cell was above its level."""
+        return self.n_silent / self.n_observations if self.n_observations else 0.0
+
+    def describe_clip(self):
+        """One line for a log: the boundary in force, or that there is none."""
+        if not self.ensemble.alpha:
+            return ('no clip: every cell answers everywhere, and the '
+                    'normalization shares out the tails')
+        seen = ''
+        if self.n_observations:
+            seen = (f'; {self.n_silent} of {self.n_observations} '
+                    f'observations silent ({self.silent_rate:.1%})')
+        return (f'{self.ensemble.clip} clip at alpha '
+                f'{self.ensemble.alpha:g} of each cell\'s own peak' + seen)
 
     def check_against_dataset(self, data_path):
         """Confirm a live observation would have the fitted feature width.
@@ -234,4 +279,13 @@ class VpceObserver:
         t0 = time.perf_counter()
         act = self.ensemble.encode(blocks, normalize=self.normalize)
         self.last_timing['encode'] = time.perf_counter() - t0
-        return np.asarray(act[0], dtype=np.float32)
+        out = np.asarray(act[0], dtype=np.float32)
+        # Counted because a clip can silence a position outright, and a
+        # policy cannot tell one all-zero observation from another. The
+        # share of steps that happen at such a position is the number that
+        # says alpha is too high for this library, and without a count the
+        # only symptom is a run that will not converge.
+        self.n_observations += 1
+        if not out.any():
+            self.n_silent += 1
+        return out
