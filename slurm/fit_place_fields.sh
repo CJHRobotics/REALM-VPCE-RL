@@ -12,9 +12,8 @@
 #   sbatch slurm/fit_place_fields.sh circ_lm8_r10 --scale 3   # single scale
 #   sbatch slurm/fit_place_fields.sh circ_lm8_r10 --scale 2-5 # multiscale
 #   sbatch slurm/fit_place_fields.sh circ_lm8_r10 --channels hog
-#   sbatch slurm/fit_place_fields.sh circ_lm8_r10 --rules paper
-#   sbatch slurm/fit_place_fields.sh circ_lm10_r10_o10 --rules paper \
-#       --size-measure effective        # reject cells spread over the arena
+#   sbatch slurm/fit_place_fields.sh circ_lm8_r10 --rules count
+#   sbatch slurm/fit_place_fields.sh circ_lm10_r10_o10 --scale-m 0.4 1.5
 #
 # The job also renders one panel per cell, its response over the arena with
 # its fitted ellipse: a sheet 10 panels wide, and an HTML viewer beside it

@@ -13,27 +13,36 @@ turn a new observation into an activation vector.
 Fields are built by the rule-governed agglomeration in
 `realm_tools/place_cell_lib/rules.py`: Ward linkage over the feature-space
 distance matrix, then a single admission rule -- size. A node becomes a cell
-if it holds neither too few nor too many of the sampled locations (Rules 8
-and 9, measured on member count). The surviving nodes' feature-space means
-become the ensemble's centers and their feature sigmas become its radii.
+if it is neither too small nor too large (Rules 8 and 9). The surviving
+nodes' feature-space means become the ensemble's centers and their feature
+sigmas become its radii.
 
-Nothing else filters. Contiguity (Rule 1), competition (Rule 11), tiling
-(Rule 12) and reliability (Rule 2) are all still COMPUTED, and every one of
-them is written to the bank, but none of them rejects anything. That is the
-`size-only` preset and it is the default; `--rules paper` restores the
-paper's funnel for a comparison run.
+NOTHING ELSE FILTERS, and nothing else is there to filter: contiguity
+(Rule 1), reliability (Rule 2), competition (Rule 11) and tiling (Rule 12)
+were removed from the module on 15 December 2026, having been off in every
+preset here before that. What they measured is still measured -- `cc_frac`,
+`n_components` and `split_half_iou` per field in the bank, per-scale floor
+coverage in the report -- and none of it rejects anything.
 
-Why this matters more than it looks. Measuring size on member count instead
-of on the field's footprint is not a change of precision -- members are
-roughly density times area and the two agree closely in practice -- it is a
-change in what the admission decision is allowed to know. The footprint is
-measured by projecting a node's members onto the floor, so selecting on it
-means the library was chosen using ground-truth position; the encoder would
-run on images while the choice of which cells exist did not. Member count
-uses only the global sampling density, so admission is position-free, and
-with the spatial rules off no admission decision anywhere consults a
-position. LAMBDA stays at 0 for the same reason: Rule 4 would put position
-into the merge cost itself.
+Two ways to measure size, and `--rules` picks one:
+
+  effective  (default) the cell's response integrated over the samples at or
+             above AREA_EFF_ALPHA of its own peak, divided by that peak, as
+             an area. The cut is the one the encoder's clip makes, so size is
+             admitted on the map the encoder actually emits. These produce
+             better cells.
+  count      how many sampled locations the node holds, off the dendrogram.
+
+Why this matters more than it looks. NEITHER measure is allowed to know where
+anything is. The field's floor footprint would be: it is measured by
+projecting a node's members onto the floor, so selecting on it means the
+library was chosen using ground-truth position -- the encoder would run on
+images while the choice of which cells exist did not. That is why `area` is
+no longer a size measure at all. `count` uses only the global sampling
+density; `effective` takes its mean and peak over the samples rather than
+over floor bins, with the sampled floor as one global constant. So no
+admission decision anywhere consults a position. LAMBDA stays at 0 for the
+same reason: Rule 4 would put position into the merge cost itself.
 
 Scale survives all of this, since later analysis asks how scale affects
 learning. The bank carries `n_members`, `radius_members_m` (the position-free
@@ -104,25 +113,29 @@ from realm_tools.simulation_lib.arena_paths import arena_xml
 LIDAR_MAX_RANGE = 8.0
 LIDAR_SENTINEL = -1.0
 
-# Size is the only rule that rejects anything, and it is measured on how many
-# sampled locations a node holds rather than on the field's footprint, so no
-# admission decision consults a position. Everything else the paper's funnel
-# did is turned off here -- not deleted, so a paper-comparable library is one
-# flag away, and every stage still reports what it WOULD have rejected.
+# Size is the only rule that rejects anything. The two presets are the two
+# ways of measuring it, and NEITHER consults a position: 'effective' reads the
+# response integral over the samples, 'count' reads the member count off the
+# dendrogram. Rules 1, 2, 11 and 12 were switched off in every preset here and
+# were removed from the module on 15 December 2026; what they measured is
+# still measured and still reported.
 RULE_PRESETS = {
-    'size-only': dict(
-        SIZE_MEASURE='members',      # Rules 8, 9 on member count
+    # The standard. Size is the cell's response integrated over the samples
+    # at or above AREA_EFF_ALPHA of its own peak, divided by that peak -- the
+    # same cut the encoder's clip makes, so size is admitted on the map the
+    # encoder emits. These produce better cells than the member count.
+    'effective': dict(
+        SIZE_MEASURE='effective',    # Rules 8, 9 on the clipped integral
         FIELD_UNIT='cluster',        # one cell per node, no subfield split
-        CC_FRAC_MIN=0.0,             # Rule 1  off (measured, reported)
-        SAME_SCALE_COMPETITION=False,  # Rule 11 off -- see the note below
-        TILING_FRAC_MIN=0.0,         # Rule 12 off (already the default)
-        SPLIT_HALF_IOU_MIN=None,     # Rule 2  off (already the default)
     ),
-    # The paper's configuration, for a comparison run.
-    'paper': dict(SIZE_MEASURE='area', FIELD_UNIT='subfield'),
+    # Size from the dendrogram alone: how many sampled locations a node holds.
+    'count': dict(
+        SIZE_MEASURE='members',      # Rules 8, 9 on member count
+        FIELD_UNIT='cluster',
+    ),
 }
 
-# Dropping Rule 11 has one consequence worth stating. Competition was what
+# Having no Rule 11 has one consequence worth stating. Competition was what
 # stopped a node and its own ancestors from both being admitted; without it,
 # every node in the member-count window is a cell, nested ones included, and
 # parent's members are a superset of its child's. Those cells are correlated
@@ -172,18 +185,19 @@ def main():
     ap.add_argument('--channels', default='visual',
                     help=f'channel set: {", ".join(ch.CHANNEL_SETS)} '
                          '(default: visual = hog + color_hist + spatial)')
-    ap.add_argument('--rules', default='size-only', choices=sorted(RULE_PRESETS),
-                    help='admission rules (default: size-only -- size is the '
-                         'only rule that rejects, measured on member count)')
+    ap.add_argument('--rules', default='effective', choices=sorted(RULE_PRESETS),
+                    help='admission rules (default: effective -- size is the '
+                         'only rule that rejects, measured on the clipped '
+                         'response integral)')
     ap.add_argument('--size-measure', default=None,
-                    choices=('members', 'area', 'effective'),
+                    choices=('members', 'effective'),
                     help="override what Rules 8 and 9 measure, whatever the "
                          "preset says. 'effective' is total response over "
                          "peak as an area, which is the only one of the "
                          "three that rejects a cell responding over the "
                          "whole arena with one sharp peak on top; see "
                          "AREA_EFF_NOTE in rules.py. Position-free, so it "
-                         "composes with --rules size-only")
+                         "composes with either preset")
     ap.add_argument('--scale-m', nargs=2, type=float, metavar=('LO', 'HI'),
                     default=None,
                     help='admit only fields whose implied radius is in this '
@@ -307,14 +321,15 @@ def main():
     if args.scale_m:
         # Stated in metres because that is the unit the scale question is
         # asked in, converted to the area fractions the rules hold, and from
-        # there to a member count by the arena's mean density. The decision
-        # still only ever compares counts.
+        # there to whatever the size measure compares -- a member count by the
+        # arena's mean density, or an effective area by eff_scale. The bound
+        # is a radius either way; nothing here reads a position.
         lo, hi = sorted(args.scale_m)
         cfg['RULE8_AREA_FRAC'] = float(np.pi * lo ** 2 / env['env_area'])
         cfg['RULE9_AREA_FRAC'] = float(np.pi * hi ** 2 / env['env_area'])
         print(f'  size window: r in [{lo:g}, {hi:g}] m')
     print(f'  rules: {args.rules}  (size measured on '
-          f'{cfg.get("SIZE_MEASURE", "area")}'
+          f'{cfg.get("SIZE_MEASURE", "effective")}'
           + ('  [--size-measure override]' if args.size_measure else '') + ')')
 
     bank_df, kept_mu, report = R.build_bank(

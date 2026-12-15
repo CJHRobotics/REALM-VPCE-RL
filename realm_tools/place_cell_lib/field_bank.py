@@ -1,12 +1,13 @@
 """One row per cell, out of a bank that holds one row per lobe.
 
 `fit_place_fields.py` writes the bank at whatever unit the rules selected.
-Under `--rules size-only` that is the cluster, so the bank has one row per
-ensemble cell and `cell_index` equals the row number. Under `--rules paper`
-it is the subfield: a cluster's mask is split into connected regions
-(`rules.py`, FIELD_UNIT 'subfield'), each region is admitted on its own, and
-a cell whose field breaks into two blobs contributes two rows sharing one
-`cell_index`.
+Both presets (`--rules effective` and `--rules count`) select the cluster, so
+the bank has one row per ensemble cell and `cell_index` equals the row
+number. Set FIELD_UNIT to 'subfield' in the config and it is the subfield
+instead: a cluster's mask is split into connected regions (`rules.py`), each
+region is admitted on its own, and a cell whose field breaks into two blobs
+contributes two rows sharing one `cell_index`. No preset does that since
+15 December 2026, so this collapsing is a no-op unless one is written.
 
 Both are correct banks. The difference matters because everything that
 consumes a mask indexes the bank BY CELL: `minimal_cells` returns positions

@@ -1,41 +1,43 @@
-"""Rule-governed agglomerative place-field construction.
+"""Agglomerative place-field construction under a single admission rule.
 
-Implements the subset of [[Agglomeration Rules]] selected for this
-experiment. Every rule is a separate, named, individually reportable stage
-so the funnel can be inspected and no rule is doing hidden work.
+Ward linkage over the feature distances builds a tree; every node in the
+size window is a candidate field; SIZE IS THE ONLY RULE THAT REJECTS ONE.
 
-    Rule 1  contiguity        a field is one connected patch of floor
-    (Rule 2  reliability      DROPPED — still measured, no longer filters)
     Rule 4  spatial weighting merge cost = feature distance + lambda * space
     Rule 7  anisotropy        fields described by two axes + orientation
     Rule 8  size floor        nothing smaller than the smallest measured field
     Rule 9  size ceiling      nothing larger than the largest measured field
-    Rule 11 competition       same-scale neighbours compete; nesting allowed
-    (Rule 12 tiling stop      DROPPED — coverage still measured, no longer filters)
 
-THREE RULES ADMIT A FIELD, and they are the whole of admission:
+ONE RULE ADMITS A FIELD, and it is the whole of admission:
 
     size range    Rules 8 and 9 — the field is neither smaller than the
-                  smallest nor larger than the largest measured field.
-    contiguity    Rule 1 — the field is one connected patch of floor.
-    competition   Rule 11 — no larger field of the same scale had already
-                  claimed the ground.
+                  smallest nor larger than the largest measured field,
+                  measured on whichever quantity SIZE_MEASURE names.
 
-Rules 3, 5, 6 and 10 are deliberately not implemented here. Rule 2 was
-dropped after the first full run: it rejected at most 1% of candidates in any
-configuration, and the within-session split-half form we used is the one
-criterion not tied to a specific source. Split-half agreement is still
-computed and written to the bank as a reported property of each field.
+Rule 4 is a merge cost, not an admission test, and at the default LAMBDA = 0
+it contributes nothing. Rule 7 describes an admitted field; it never rejects
+one.
 
-Rule 12 was dropped as an admission rule after the eight-arena review: it
-deleted whole scales for covering too little of the floor, and the scales it
-deleted turned out to be ones worth keeping and describing. Coverage is still
-computed for every scale and reported, exactly as split-half agreement is, so
-nothing is lost by not enforcing it -- `TILING_FRAC_MIN` defaults to 0, and
-setting it above 0 restores the filter for a comparison run.
+Rules 1, 2, 3, 5, 6, 10, 11 and 12 are not implemented. Rules 1, 2, 11 and 12
+were implemented and are gone as of 15 December 2026; each had already been
+switched off by default, and `analysis/fit_place_fields.py` turned all four
+off in every preset, so removing them changes no library built after the
+dates in the git history. What they measured, they still measure:
 
-Deliberately excluded from the model: distance-to-the-wall never enters any
-merge or admission decision. It is computed only as a reported measurement,
+    contiguity    `cc_frac` and `n_components` per field, in the bank.
+    reliability   `split_half_iou` per field, in the bank.
+    tiling        per-scale floor coverage, in `report['coverage']`.
+
+Competition (Rule 11) left no measurement behind because it never made one:
+it only chose between fields. Without it a node and its own ancestors can
+both be admitted, so admitted fields are nested and correlated by
+construction. That is intended for a multiscale library; `--scale` narrows
+the band selection when it is not.
+
+MEASURING IS NOT FILTERING. That distinction is the whole design of this
+module, and it is why the three columns above outlive the rules that used to
+read them. Distance-to-the-wall is the oldest instance: it never enters any
+merge or admission decision, and is computed only as a reported measurement,
 because the claim under test is that wall-dependent field size *emerges*
 from the features.
 
@@ -63,8 +65,16 @@ from scipy import ndimage
 
 # The constant that relates the two size measures. A Gaussian field's total
 # response over its peak is its half-max footprint divided by ln 2, so
-# area_eff = area_env / LN2 exactly for an honest field. See AREA_EFF_NOTE.
+# untruncated area_eff = area_env / LN2 exactly for an honest field. Once the
+# integral is cut at AREA_EFF_ALPHA the factor is no longer 1/ln 2; see
+# `eff_scale` and AREA_EFF_NOTE.
 LN2 = float(np.log(2.0))
+
+# The contiguity level `frag_rate` is reported against. It is NOT a rule: no
+# field is rejected for falling below it. It was Rule 1's CC_FRAC_MIN until
+# 15 December 2026 and is kept at the same value so the reported rate stays
+# comparable across that change, and so field_plots reads the same number.
+FRAG_REPORT_FRAC = 0.80
 
 try:
     import torch
@@ -226,39 +236,65 @@ DEFAULT_CFG = dict(
     # or more selected subfields is a multifield unit. Rule 1 (contiguity)
     # does not apply: a field divided among separate regions is kept as its
     # regions, as cells with several fields are.
-    # 'cluster' (before 8 October 2026): one field per cluster over its whole
-    # mask, fragments included, and Rule 1 rejects a cluster whose largest
-    # region holds under CC_FRAC_MIN of it. Kept so the old libraries can be
-    # rebuilt; bank file names say which one built them (see
+    # 'cluster': one field per cluster over its whole mask, fragments
+    # included. This is what the fit's presets use, so the bank has one row
+    # per ensemble cell. Fragmentation is reported per field (cc_frac,
+    # n_components) and rejects nothing -- Rule 1 enforced it here until
+    # 15 December 2026. Bank file names say which unit built them (see
     # run_scale_distribution.rules_tag).
     FIELD_UNIT       = 'subfield',
 
     # --- what "too small" and "too large" are measured ON -----------------
-    # 'area'    the field's projected footprint on the floor, in m^2. This is
-    #           what the paper used, and it is the right measure when the
-    #           question is how large place fields ARE.
+    # TWO METHODS, and both are position-free.
+    #
+    # 'effective' (the standard) the cell's response integrated over the
+    #           samples and divided by its peak, as an area. Integrated only
+    #           where the response is at or above AREA_EFF_ALPHA of that
+    #           peak -- the same cut the encoder's clip makes -- so size is
+    #           admitted on the map the encoder actually emits. See
+    #           AREA_EFF_NOTE.
     # 'members' how many sampled locations the node holds. Equivalent in
     #           intent -- members ~ density * area -- but computed from the
     #           dendrogram alone.
-    # 'effective' the cell's TOTAL response divided by its peak, as an area.
-    #           See AREA_EFF_NOTE below for why the other two cannot catch a
-    #           globally active cell and this one can.
     #
-    # The difference is not precision, it is what the admission decision is
-    # allowed to know. 'area' reaches through the environment readout to where
-    # each member lies on the floor, so a library admitted that way was
-    # selected using ground-truth position. For a representation whose claim
-    # is that it needs no position that is a problem: the encoder runs on
-    # images, but the choice of WHICH cells exist did not.
+    # Neither reads an individual position. 'members' uses only the global
+    # density (N / arena area); 'effective' takes its mean and peak over the
+    # SAMPLES, not over the floor bins, and the sampled floor enters as one
+    # global constant. So no admission decision consults ground truth, which
+    # is the point for a representation whose claim is that it needs none.
     #
-    # 'members' uses only the global density (N / arena area), never any
-    # individual position, so admission carries no spatial supervision. The
-    # spatial measures are still computed and still written to the bank --
-    # area, equivalent radius, elongation, centroid, distance to wall -- they
-    # just no longer decide anything. Measuring is not the same as filtering,
-    # which is the distinction this module already draws for Rule 12 and for
-    # distance-to-the-wall.
-    SIZE_MEASURE     = 'area',
+    # The spatial measures are all still computed and written to the bank --
+    # footprint area, equivalent radius, elongation, centroid, distance to
+    # wall -- they just no longer decide anything.
+    #
+    # 'area', the field's half-max footprint on the floor, WAS a third option
+    # and was the paper's. Removed 15 December 2026: it is the one measure
+    # that reaches through the readout to where each member lies, so a
+    # library admitted that way was selected using ground-truth position. It
+    # is still reported, as area_env_m2.
+    SIZE_MEASURE     = 'effective',
+
+    # The response level, as a fraction of each cell's own peak, at or above
+    # which the 'effective' integral is taken. 0.50 matches ACT_THRESH and
+    # the encoder's alpha, so the admitted size is measured on the clipped
+    # map the agent sees rather than on the unclipped tail.
+    #
+    # None restores the untruncated integral -- every sample contributes --
+    # which is what 'effective' meant before 15 December 2026.
+    #
+    # WHAT THIS COSTS, stated plainly. On the thresholded set the normalised
+    # response lies in [alpha, 1], so the integral is bounded by the
+    # footprint it is taken over:
+    #
+    #     alpha * area_env_m2  <=  area_eff_m2  <=  area_env_m2
+    #
+    # when alpha = ACT_THRESH. The measure therefore CANNOT exceed the
+    # half-max footprint, and cannot see a response that sprawls BELOW half
+    # the peak -- which is the exact pathology the untruncated integral was
+    # added to catch (AREA_EFF_NOTE). The untruncated value is still computed
+    # and written as area_eff_full_m2 so that pathology stays auditable; it
+    # no longer rejects anything.
+    AREA_EFF_ALPHA   = 0.50,
 
     # AREA_EFF_NOTE -- why 'effective' exists.
     #
@@ -278,31 +314,34 @@ DEFAULT_CFG = dict(
     #
     # 'effective' is the integral of the response divided by its peak:
     #
-    #     area_eff = (mean response over the samples / peak) * env_area
+    #     area_eff = (mean response over the samples / peak) * sampled floor
     #
     # the area a box-shaped field at full strength would need to carry the
-    # same total response. For a Gaussian field it is exactly
-    # area_env / ln 2, so the two track each other at a fixed ratio for an
-    # honest field and diverge for a flat one. Rules 8 and 9 are therefore
-    # compared against area_min / ln 2 and area_max / ln 2, which leaves a
-    # Gaussian field at the old ceiling exactly at the new one: the rule is
-    # not tightened for honest cells, it only stops being blind to spread.
+    # same total response, taken over the samples at or above
+    # AREA_EFF_ALPHA of that peak.
     #
-    # IT IS POSITION-FREE, which is why it can be used under the size-only
-    # preset. The mean and the peak are taken over the SAMPLES, not over the
+    # CALIBRATION. For a Gaussian field the integral is a fixed multiple of
+    # the half-max footprint, so Rules 8 and 9 compare against the bounds
+    # TIMES that multiple, and an honest field at the footprint ceiling sits
+    # exactly at the effective ceiling. Writing t = ACT_THRESH and
+    # a = AREA_EFF_ALPHA, for u = exp(-d^2 / 2 s^2):
+    #
+    #     footprint         A = 2 pi s^2 ln(1/t)
+    #     integral over a   I = 2 pi s^2 (1 - a)
+    #     untruncated       I = 2 pi s^2
+    #
+    # so eff_scale = I / A is (1 - a) / ln(1/t), or 1 / ln(1/t) untruncated.
+    # At t = 0.5 that is 1/ln 2 = 1.443 untruncated -- the factor this module
+    # hard-coded until 15 December 2026 -- and 0.5/ln 2 = 0.721 at a = 0.5.
+    # Neither tightens the rule for an honest cell; they change only what
+    # counts as spread. See `eff_scale`.
+    #
+    # IT IS POSITION-FREE, which is why it can be the standard measure. The mean and the peak are taken over the SAMPLES, not over the
     # floor bins, so no individual position is read; env_area enters as one
     # global constant, exactly as the density does in radius_members_m.
     #
     # It is recorded as area_eff_m2 in the bank whatever SIZE_MEASURE is, so
     # a library fitted the old way can still be audited for this.
-
-    # --- Rule 1 (FIELD_UNIT='cluster' only) -------------------------------
-    CC_FRAC_MIN      = 0.80,       # largest connected component / mask area
-
-    # --- Rule 2 (dropped) -------------------------------------------------
-    # None = measure split-half agreement and record it, but do not reject on
-    # it. Set a float to re-enable the filter.
-    SPLIT_HALF_IOU_MIN = None,
 
     # --- Rules 8 / 9 ------------------------------------------------------
     # Both expressed as a fraction of environment area. The floor is
@@ -314,83 +353,41 @@ DEFAULT_CFG = dict(
     # than anything measured in an animal -- a sanity bound, not a filter
     # that did much work.
     #
-    # At 0.10 it rejects fields that both papers report as real. That makes
-    # it OUR pruning choice rather than a biological one, and it has to be
-    # described that way wherever the number appears: a 10% ceiling is a
-    # modelling decision about how large a "place" is allowed to be in these
-    # arenas, and Harland and Eliav do not support it.
+    # At 0.15 it still rejects fields that both papers report as real
+    # (Harland's largest is 19% and Eliav's 16%). That makes it OUR pruning
+    # choice rather than a biological one, and it has to be described that
+    # way wherever the number appears: a 15% ceiling is a modelling decision
+    # about how large a "place" is allowed to be in these arenas, and neither
+    # paper supports it.
     #
-    # Changed 2026-12-02 from 0.20. Libraries built before that date are not
-    # comparable with ones built after, on field count or on size
-    # distribution: the statistic Rule 9 shapes most directly is the upper
-    # tail of field size, which is exactly what the arena-size comparison
-    # measures. Rebuild rather than mix, and say which ceiling a figure was
-    # made under.
+    # Changed 2026-12-15 from 0.10, which was itself changed 2026-12-02 from
+    # 0.20. Libraries built under different ceilings are not comparable, on
+    # field count or on size distribution: the statistic Rule 9 shapes most
+    # directly is the upper tail of field size, which is exactly what the
+    # arena-size comparison measures. Rebuild rather than mix, and say which
+    # ceiling a figure was made under.
+    #
+    # The ceiling is on the measured size, so under SIZE_MEASURE='effective'
+    # it is scaled by `eff_scale` before the comparison and a Gaussian field
+    # is admitted up to a 15% FOOTPRINT. See AREA_EFF_NOTE.
     #
     # --scale-m overrides this per run (fit_place_fields.py computes a
     # RULE9_AREA_FRAC from the requested radius), so a comparison against the
     # old ceiling needs no edit here: --scale-m with the matching upper
     # radius reproduces it.
     RULE8_AREA_FRAC  = 0.023 / 18.6,
-    RULE9_AREA_FRAC  = 0.10,
+    RULE9_AREA_FRAC  = 0.15,
 
-    # --- Rule 11 ----------------------------------------------------------
-    # Two fields in the same scale band must have their centres at least
-    # SAME_SCALE_SEPARATION * (r_a + r_b) apart. Fields in different bands
-    # never compete, so a coarse field and the finer field nested inside it
-    # both survive.
+    # --- scale bands: grouping only, never admission ----------------------
+    # Band edges are geometric with this ratio, starting at the Rule 8 floor
+    # radius. Bands label a field's scale and group fields for the per-scale
+    # coverage report. THEY NEVER ADMIT OR REJECT ONE, so the ladder spacing
+    # is measured rather than imposed (Rule 10 is not in force).
     #
-    # 0.35 means two equal-sized fields must be about 0.7 radii apart —
-    # substantial overlap is allowed. Lateral inhibition sparsifies a
-    # population; it does not make place fields disjoint, and real fields at
-    # one dorsoventral level overlap heavily. Pushing toward 1.0 forces
-    # near-disjoint fields, which then cannot tile and are wiped out by
-    # Rule 12.
-    #
-    # 0.35 rather than the earlier 0.50 because the pruning sweep (job
-    # 446620) showed the smallest admissible field size saturates there:
-    # relaxing 0.50 -> 0.35 drops color's smallest field from 1.48 m to
-    # 0.91 m and admits a whole extra scale band, while 0.35 -> 0.25 -> 0.15
-    # buys no further size reduction at all, only more redundant fields at
-    # the same scales. The saturation point is a measurable stopping place;
-    # it is not, however, a biological measurement, and should be reported
-    # as a data-driven choice.
-    SAME_SCALE_SEPARATION = 0.35,
-    # Whether Rule 11 is applied at all. Off from 15 October 2026: every field
-    # that passes the size rule is selected, and same-scale overlap is left
-    # in place and reported (redundancy) rather than pruned. The stage is
-    # kept in the funnel, passing everything, so every reader of it sees the
-    # same stages. Libraries built with it on carry no `_nocomp` in their
-    # names (run_scale_distribution.coverage_tag), so neither is read as
-    # the other.
-    SAME_SCALE_COMPETITION = False,
-    # Band edges are geometric with this ratio. Used ONLY to group fields
-    # for Rule 11 and for reporting coverage — never to admit or reject one,
-    # so the ladder spacing is measured rather than imposed (Rule 10 is not
-    # in force).
+    # Until 15 December 2026 bands also fed Rule 11 (same-scale competition)
+    # and Rule 12 (per-scale tiling). Both rules are gone; the bands and the
+    # coverage they group are kept because they are measurements.
     BAND_RATIO       = 1.6,
-
-    # --- Rule 12: measured, NOT enforced ----------------------------------
-    # The fraction of the floor a scale's fields must cover, unioned, for
-    # Rule 12 to keep that scale. 0 means Rule 12 never deletes anything, and
-    # 0 IS THE DEFAULT: coverage is not an admission rule.
-    #
-    # It was one, at 0.50, until the eight-arena review. Two things decided
-    # it. The scales it deleted are ones worth describing: it policed both
-    # ends of the ladder, so it removed the coarsest scales for having too
-    # few fields to tile and the finest for needing more than the tree
-    # produces, and in both cases the fields existed and had passed every
-    # other rule. And it deleted them WHOLESALE -- a scale at 0.49 went
-    # entirely, while one at 0.51 was kept entirely, which is a large
-    # difference in the library for an arbitrarily small difference in
-    # coverage.
-    #
-    # Coverage is still computed per scale and returned in the report, the
-    # same way Rule 2's split-half agreement is still computed and written to
-    # the bank. Set this above 0 to restore the filter for a comparison run;
-    # every script that reads it carries the value in its output paths, so a
-    # filtered run cannot be mistaken for the standard one.
-    TILING_FRAC_MIN  = 0.0,
 
     # --- runtime ----------------------------------------------------------
     READOUT_BATCH    = 256,
@@ -403,6 +400,32 @@ def resolve_cfg(cfg=None):
     C = dict(DEFAULT_CFG)
     C.update(cfg or {})
     return C
+
+
+def eff_scale(C):
+    """Gaussian ratio of the effective-area integral to the half-max footprint.
+
+    For u = exp(-d^2 / 2 s^2) on the plane the footprint above t is
+    A = 2 pi s^2 ln(1/t), and the integral of u over the set where u >= a is
+    I = 2 pi s^2 (1 - a); untruncated it is 2 pi s^2. So I / A is
+    (1 - a) / ln(1/t), or 1 / ln(1/t) when nothing is clipped.
+
+    Rules 8 and 9 multiply their bounds by this, so an honest Gaussian field
+    sitting exactly at the FOOTPRINT ceiling sits exactly at the effective
+    ceiling: clipping the integral does not tighten the rule for a clean
+    cell. At ACT_THRESH 0.5 it is 1/ln 2 = 1.443 untruncated and
+    0.5/ln 2 = 0.721 at AREA_EFF_ALPHA 0.5. See AREA_EFF_NOTE.
+    """
+    t = C['ACT_THRESH']
+    if not 0.0 < t < 1.0:
+        raise ValueError(f"ACT_THRESH must lie in (0, 1), not {t!r}")
+    a = C['AREA_EFF_ALPHA']
+    if a is None:
+        return 1.0 / float(np.log(1.0 / t))
+    if not 0.0 <= a < 1.0:
+        raise ValueError(f"AREA_EFF_ALPHA must lie in [0, 1) or be None, "
+                         f"not {a!r}")
+    return (1.0 - a) / float(np.log(1.0 / t))
 
 
 def gpu_holders():
@@ -896,24 +919,30 @@ def environment_readout(X, xy, cand_mu, cand_sigma, G, C, device, half_id, verbo
     """Per-candidate response map on the floor, plus the two split-half maps.
 
     Returns three (n_cand, n_bins) float32 arrays of per-bin peak response —
-    over all locations, over half 0, and over half 1 — and two (n_cand,)
-    arrays, the mean and the peak of the response over the SAMPLES. The
+    over all locations, over half 0, and over half 1 — and three (n_cand,)
+    arrays: the mean of the response over the SAMPLES, its peak, and the mean
+    taken only over the samples at or above AREA_EFF_ALPHA of that peak. The
     expensive part, the (N x D) @ (D x batch) product, is shared by all of
-    them, so the two extra reductions are free.
+    them, so the extra reductions are free.
 
-    The per-sample pair is what area_eff is built from, and it is taken
-    before the floor binning on purpose: a mean over samples reads no
-    position, while a mean over bins would. See AREA_EFF_NOTE.
+    The per-sample reductions are what area_eff is built from, and they are
+    taken before the floor binning on purpose: a mean over samples reads no
+    position, while a mean over bins would. The clipped mean is taken in the
+    same pass because a candidate's peak over the samples is already known
+    within the batch — `raw` spans every sample — so no second pass is
+    needed to threshold against it. See AREA_EFF_NOTE.
     """
     n_cand, D = cand_mu.shape
     n_bins = G['gx'] * G['gy']
     flat = _bin_indices(xy, G)
+    alpha = C['AREA_EFF_ALPHA']
 
     out_all = np.zeros((n_cand, n_bins), dtype=np.float32)
     out_a   = np.zeros((n_cand, n_bins), dtype=np.float32)
     out_b   = np.zeros((n_cand, n_bins), dtype=np.float32)
     samp_mean = np.zeros(n_cand, dtype=np.float64)
     samp_peak = np.zeros(n_cand, dtype=np.float64)
+    samp_mean_clip = np.zeros(n_cand, dtype=np.float64)
     t0 = time.time()
 
     on_gpu = device is not None and device.type == 'cuda' and _fits_on_gpu(X, device)
@@ -934,8 +963,14 @@ def environment_readout(X, xy, cand_mu, cand_sigma, G, C, device, half_id, verbo
             torch.clamp_(d2, min=0)
             S = torch.where(S > 0, S, torch.ones_like(S))
             raw = torch.exp(-d2 / (2.0 * S[None, :] ** 2))          # (N, b)
+            pk = raw.amax(dim=0)
             samp_mean[s:e] = raw.mean(dim=0).double().cpu().numpy()
-            samp_peak[s:e] = raw.amax(dim=0).double().cpu().numpy()
+            samp_peak[s:e] = pk.double().cpu().numpy()
+            if alpha is not None:
+                over = torch.where(raw >= alpha * pk[None, :],
+                                   raw, torch.zeros((), device=raw.device))
+                samp_mean_clip[s:e] = over.mean(dim=0).double().cpu().numpy()
+                del over
             for tgt, sel in ((out_all, None), (out_a, m0), (out_b, m1)):
                 r = raw if sel is None else raw[sel]
                 idx = flatg if sel is None else flatg[sel]
@@ -945,7 +980,7 @@ def environment_readout(X, xy, cand_mu, cand_sigma, G, C, device, half_id, verbo
                                      include_self=True)
                 tgt[s:e] = grid.cpu().numpy()
                 del grid
-            del M, S, d2, raw
+            del M, S, d2, raw, pk
         del Xg, Xsq, flatg, m0, m1
         torch.cuda.empty_cache()
     else:
@@ -960,17 +995,25 @@ def environment_readout(X, xy, cand_mu, cand_sigma, G, C, device, half_id, verbo
             np.maximum(d2, 0, out=d2)
             S = np.where(S > 0, S, 1.0).astype(np.float32)
             raw = np.exp(-d2 / (2.0 * S[None, :] ** 2))
+            pk = raw.max(axis=0)
             samp_mean[s:e] = raw.mean(axis=0)
-            samp_peak[s:e] = raw.max(axis=0)
+            samp_peak[s:e] = pk
+            if alpha is not None:
+                samp_mean_clip[s:e] = np.where(raw >= alpha * pk[None, :],
+                                               raw, 0.0).mean(axis=0)
             for tgt, sel in ((out_all, None), (out_a, sel_a), (out_b, sel_b)):
                 r = raw if sel is None else raw[sel]
                 idx = flat if sel is None else flat[sel]
                 for j in range(e - s):
                     np.maximum.at(tgt[s + j], idx, r[:, j])
             del d2, raw
+    if alpha is None:
+        # Untruncated: the clipped mean IS the mean, so every caller can read
+        # one array without asking whether a threshold was in force.
+        samp_mean_clip = samp_mean.copy()
     if verbose:
         print(f'  environment readout: {n_cand} candidates in {time.time()-t0:.1f}s')
-    return out_all, out_a, out_b, samp_mean, samp_peak
+    return out_all, out_a, out_b, samp_mean, samp_peak, samp_mean_clip
 
 
 def _fill_empty_bins(grid2d, occupied, in_env):
@@ -1094,100 +1137,37 @@ def assign_bands(radii, r_min, ratio):
     return np.clip(b, 0, None).astype(int)
 
 
-def _index_mask(idx, n):
-    """Indices -> boolean mask over all n candidates."""
-    m = np.zeros(n, dtype=bool)
-    if len(idx):
-        m[np.asarray(idx, dtype=int)] = True
-    return m
+def scale_coverage(kept, band, masks, G):
+    """Per-scale coverage of the floor, as a reported measurement.
 
+    The fields in each scale band are unioned and the result expressed as a
+    fraction of the in-arena bins. NOTHING IS REJECTED HERE: this used to be
+    Rule 12, which dropped whole scales that covered less than
+    TILING_FRAC_MIN of the floor, and the rule is gone as of 15 December
+    2026. Two things decided that. The scales it deleted are ones worth
+    describing -- it policed both ends of the ladder, removing the coarsest
+    for having too few fields to tile and the finest for needing more than
+    the tree produces, and in both cases the fields existed and had passed
+    the size rule. And it deleted them WHOLESALE: a scale at 0.49 went
+    entirely while one at 0.51 was kept entirely, a large difference in the
+    library for an arbitrarily small difference in coverage.
 
-def rule11_competition(order, cx, cy, r_mean, band, sep, unit=None):
-    """Rule 11 — within a scale band, a field suppresses nearby peers.
+    Coverage is still computed for every scale and returned in the report,
+    the same way split-half agreement is still computed and written to the
+    bank. Measuring is not filtering.
 
-    Fields in different bands never compete, so a coarse field and the finer
-    field nested inside it both survive: the scale ladder is preserved while
-    same-scale redundancy is removed.
-
-    `unit` gives each field's cluster. Competition stands for lateral
-    competition between cells, so a unit's own subfields never suppress one
-    another; only another unit's field can.
-    """
-    kept = []
-    kept_by_band = {}
-    for k in order:
-        bk = band[k]
-        peers = kept_by_band.get(bk)
-        if peers:
-            p = np.asarray(peers)
-            if unit is not None:
-                p = p[unit[p] != unit[k]]
-            d = np.hypot(cx[p] - cx[k], cy[p] - cy[k])
-            if len(p) and np.any(d < sep * (r_mean[p] + r_mean[k])):
-                continue
-        kept.append(k)
-        kept_by_band.setdefault(bk, []).append(k)
-    return kept
-
-
-def rule12_tiling(kept, band, masks, G, C):
-    """Rule 12 — measure each scale's coverage of the floor, and at a
-    non-zero threshold drop the scales that fall short.
-
-    MEASURING IS THE DEFAULT AND FILTERING IS NOT. `TILING_FRAC_MIN` is 0
-    unless a caller sets it, and at 0 every scale that reached here is kept,
-    so this function returns the coverage it measured and nothing else
-    happens. Coverage is a reported property of a scale, as split-half
-    agreement is a reported property of a field.
-
-    Above 0 the old behaviour returns: a scale whose fields cover less than
-    the threshold, unioned, is dropped whole, and the surviving ladder is the
-    contiguous run of qualifying scales around the best-covered one, so it
-    never has a hole in the middle. That filter policed both ends of the
-    ladder -- coarse scales for having too few nodes that large, fine scales
-    for needing more fields than the tree produces -- which is why removing
-    it changes a library at both ends rather than only at the top.
-
-    Coverage is evaluated after Rule 11, on the fields that actually survive
-    competition, whether or not it is enforced.
-
-    Returns (kept_ids, coverage_by_band, kept_band_range).
+    Returns (coverage_by_band, band_range).
     """
     env_bins = int(G['in_env'].sum())
-    coverage, kept_arr = {}, np.asarray(kept)
+    coverage, kept_arr = {}, np.asarray(kept, dtype=int)
     if kept_arr.size == 0:
-        return [], coverage, (-1, -1)
-    for bk in sorted(set(int(band[k]) for k in kept)):
-        members = kept_arr[band[kept_arr] == bk]
+        return coverage, (-1, -1)
+    for bk in sorted({int(band[k]) for k in kept_arr}):
         union = np.zeros(G['in_env'].shape, dtype=bool)
-        for k in members:
+        for k in kept_arr[band[kept_arr] == bk]:
             union |= masks[k]
         coverage[bk] = float(union.sum() / env_bins) if env_bins else 0.0
-
-    thr = C['TILING_FRAC_MIN']
-    if not thr > 0:
-        # Not an admission rule: report the coverage and keep everything.
-        # Returned explicitly rather than falling through the contiguous-run
-        # walk below, so that at the default this function provably cannot
-        # remove a field.
-        return list(kept), coverage, (min(coverage), max(coverage))
-    qualifying = [b for b in sorted(coverage) if coverage[b] >= thr]
-    if not qualifying:
-        return [], coverage, (-1, -1)
-
-    anchor = max(coverage, key=lambda b: coverage[b])
-    lo = hi = anchor
-    bands_sorted = sorted(coverage)
-    pos = bands_sorted.index(anchor)
-    for b in reversed(bands_sorted[:pos]):
-        if coverage[b] < thr:
-            break
-        lo = b
-    for b in bands_sorted[pos + 1:]:
-        if coverage[b] < thr:
-            break
-        hi = b
-    return [k for k in kept if lo <= band[k] <= hi], coverage, (lo, hi)
+    return coverage, (min(coverage), max(coverage))
 
 
 # ---------------------------------------------------------------- pipeline
@@ -1264,6 +1244,9 @@ def prepare_candidates(X, xy, env, D2_feat, feat_med, xy_med, cfg=None,
         min_members = max(8, int(round(density * area_min)))
         max_members = int(round(density * area_max))
     else:
+        # SIZE_MEASURE='effective': a prefilter with slack, not the rule. It
+        # only keeps the tree walk and the readout off nodes no size bound
+        # could admit; the effective integral does the actual deciding.
         min_members = max(8, int(0.5 * density * area_min))
         max_members = int(2.0 * density * area_max)
     cand = np.flatnonzero((count >= min_members) & (count <= max_members))
@@ -1304,7 +1287,8 @@ def prepare_candidates(X, xy, env, D2_feat, feat_med, xy_med, cfg=None,
 
     # --- environment readout ---------------------------------------------
     half_id = rng.integers(0, 2, size=N)
-    resp_all, resp_a, resp_b, samp_mean, samp_peak = environment_readout(
+    (resp_all, resp_a, resp_b, samp_mean, samp_peak,
+     samp_mean_clip) = environment_readout(
         X, xy, cand_mu, cand_sigma, G, C, device, half_id, verbose=verbose)
 
     # The spread measure. mean/peak is the fraction of its own peak the cell
@@ -1323,14 +1307,29 @@ def prepare_candidates(X, xy, env, D2_feat, feat_med, xy_med, cfg=None,
     # high. The spacing is the lattice's, not C['BIN_M'], because an
     # explicit --bin-m leaves BIN_M unrelated to the sampling.
     samp_area = float(N) * lattice_spacing(xy) ** 2
-    area_eff = np.where(samp_peak > 0,
-                        samp_mean / np.maximum(samp_peak, 1e-300), 0.0)
-    area_eff = area_eff * samp_area
+    denom = np.maximum(samp_peak, 1e-300)
+    # The admitted measure: integrated only over the samples at or above
+    # AREA_EFF_ALPHA of the cell's own peak. Equal to area_eff_full when
+    # AREA_EFF_ALPHA is None, because the readout then returns one mean twice.
+    area_eff = np.where(samp_peak > 0, samp_mean_clip / denom, 0.0) * samp_area
+    # The untruncated integral, kept as a REPORTED property only. It is the
+    # one quantity that can see a response sprawling below half the peak, so
+    # it stays computed and written (area_eff_full_m2) even though the clipped
+    # measure is what Rules 8 and 9 read. Measuring is not filtering.
+    area_eff_full = np.where(samp_peak > 0, samp_mean / denom, 0.0) * samp_area
     if verbose:
         print(f'  sampled floor: {samp_area:.1f} m^2 of a {env["env_area"]:.1f} '
               f'm^2 arena ({100 * samp_area / env["env_area"]:.0f}%)')
-        print(f'  effective area: median {np.median(area_eff):.2f} m^2, '
-              f'p99 {np.percentile(area_eff, 99):.1f}, max {area_eff.max():.1f}')
+        a_eff = C['AREA_EFF_ALPHA']
+        cut = 'untruncated' if a_eff is None else f'clipped at alpha {a_eff:g}'
+        print(f'  effective area ({cut}): median {np.median(area_eff):.2f} '
+              f'm^2, p99 {np.percentile(area_eff, 99):.1f}, '
+              f'max {area_eff.max():.1f}')
+        if a_eff is not None:
+            print(f'  untruncated, for audit: median '
+                  f'{np.median(area_eff_full):.2f} m^2, '
+                  f'p99 {np.percentile(area_eff_full, 99):.1f}, '
+                  f'max {area_eff_full.max():.1f}')
     if not 0.4 < samp_area / env['env_area'] < 1.6:
         print(f'  WARNING: the lattice tiles {samp_area:.0f} m^2 against an '
               f'arena of {env["env_area"]:.0f} m^2. area_eff assumes the '
@@ -1343,7 +1342,8 @@ def prepare_candidates(X, xy, env, D2_feat, feat_med, xy_med, cfg=None,
                 cand=cand, cand_mu=cand_mu, cand_sigma=cand_sigma,
                 parent=parent, children=children, depth=depth, count=count,
                 resp_all=resp_all, resp_a=resp_a, resp_b=resp_b,
-                area_eff=area_eff, samp_peak=samp_peak,
+                area_eff=area_eff, area_eff_full=area_eff_full,
+                samp_peak=samp_peak,
                 area_min=area_min, area_max=area_max, r_min=r_min, r_max=r_max,
                 min_members=min_members, max_members=max_members)
 
@@ -1365,6 +1365,7 @@ def admit_fields(ctx, cfg=None, verbose=True):
                                       ctx['depth'], ctx['count'])
     resp_all, resp_a, resp_b = ctx['resp_all'], ctx['resp_a'], ctx['resp_b']
     area_eff_cand = ctx['area_eff']
+    area_eff_full_cand = ctx['area_eff_full']
     # The largest response each candidate reaches over the samples. It is
     # what ACT_THRESH is a fraction of, so it is the quantity a clip is set
     # against, and until now it was computed and dropped.
@@ -1438,105 +1439,69 @@ def admit_fields(ctx, cfg=None, verbose=True):
     # Spread is a property of the CELL, not of one of its lobes, so every
     # lobe of a split cluster carries the cluster's value.
     area_eff = area_eff_cand[clu]
+    area_eff_full = area_eff_full_cand[clu]
+    # How the effective integral relates to the half-max footprint for a
+    # clean Gaussian cell. Rules 8 and 9 scale their bounds by it, and the
+    # equivalent radius below divides it out, so the scale labels stay
+    # comparable across size measures and across AREA_EFF_ALPHA.
+    eff = eff_scale(C)
+    eff_min, eff_max = area_min * eff, area_max * eff
     # The equivalent honest-field radius: the r_eq a Gaussian field holding
-    # this much total response would have. Equal to r_eq for a clean field,
-    # which keeps the scale labels comparable across size measures.
-    r_eff = np.sqrt(area_eff * LN2 / np.pi)
+    # this much response would have. Equal to r_eq for a clean field.
+    r_eff = np.sqrt(area_eff / (np.pi * eff))
 
     if C['SIZE_MEASURE'] == 'members':
         pass_size = (n_mem >= min_members) & (n_mem <= max_members)
-    elif C['SIZE_MEASURE'] == 'area':
-        pass_size = (area >= area_min) & (area <= area_max)            # Rules 8, 9
     elif C['SIZE_MEASURE'] == 'effective':
-        # Bounds divided by ln 2 so a Gaussian field at the old ceiling sits
-        # exactly at the new one: this does not tighten Rule 9 for an honest
-        # cell, it stops the rule being blind to spread. See AREA_EFF_NOTE.
-        pass_size = ((area_eff >= area_min / LN2)
-                     & (area_eff <= area_max / LN2))
+        pass_size = (area_eff >= eff_min) & (area_eff <= eff_max)      # Rules 8, 9
     else:
-        raise ValueError(f"SIZE_MEASURE must be 'area', 'members' or "
-                         f"'effective', not {C['SIZE_MEASURE']!r}")
+        raise ValueError(f"SIZE_MEASURE must be 'effective' or 'members', "
+                         f"not {C['SIZE_MEASURE']!r}")
     funnel.append(('rule_8_9_size', int(pass_size.sum())))
     if verbose and C['SIZE_MEASURE'] == 'effective':
-        too_big = int((area_eff > area_max / LN2).sum())
-        print(f'[{tag}] Rule 9 on effective area (ceiling '
-              f'{area_max / LN2:.1f} m^2): {too_big} of {n_cand} candidate '
-              f'fields rejected as too spread out; of those, '
-              f'{int(((area_eff > area_max / LN2) & (area <= area_max)).sum())} '
-              f'would have passed on their half-max footprint')
+        a_eff = C['AREA_EFF_ALPHA']
+        cut = 'untruncated' if a_eff is None else f'clipped at alpha {a_eff:g}'
+        too_big = int((area_eff > eff_max).sum())
+        too_small = int((area_eff < eff_min).sum())
+        print(f'[{tag}] Rules 8/9 on effective area ({cut}, floor '
+              f'{eff_min:.3f} m^2, ceiling {eff_max:.1f} m^2 = '
+              f'{100 * C["RULE9_AREA_FRAC"]:.0f}% of the floor at '
+              f'eff_scale {eff:.3f}): {too_small} of {n_cand} candidate '
+              f'fields rejected as too small, {too_big} as too large')
+        if a_eff is not None:
+            # The clipped integral cannot exceed the footprint it is taken
+            # over, so it cannot see a response sprawling below the cut. Say
+            # how many cells the untruncated measure WOULD have rejected,
+            # since that is exactly what this configuration gives up.
+            hidden = int(((area_eff <= eff_max)
+                          & (area_eff_full > area_max / LN2)).sum())
+            print(f'[{tag}] spread not acted on: {hidden} admitted fields '
+                  f'would fail Rule 9 on the untruncated integral '
+                  f'(area_eff_full_m2 records it)')
 
-    if C['FIELD_UNIT'] == 'subfield':
-        # Rule 1 does not apply to subfields; the stage is kept, passing
-        # everything, so every reader of the funnel sees the same stages.
-        pass_cc = pass_size.copy()
-    else:
-        pass_cc = pass_size & (cc_frac >= C['CC_FRAC_MIN'])            # Rule 1
-    funnel.append(('rule_1_contiguity', int(pass_cc.sum())))
+    # Everything that passed on size is a field. There is no second stage:
+    # contiguity, reliability, competition and tiling all used to sit here
+    # and all are gone, so `kept` is simply the size rule's verdict.
+    kept = [int(k) for k in np.flatnonzero(pass_size)]
 
-    if C['SPLIT_HALF_IOU_MIN'] is not None:                            # Rule 2
-        # Rule 2 is meaningless once the analysis bins are as fine as the
-        # sampling grid, and it fails silently rather than loudly, so refuse.
-        #
-        # With BIN_M at the lattice spacing each bin holds exactly one sample,
-        # and half_id sends that sample to one half or the other. resp_a is
-        # then zero on every bin belonging to half 1 and resp_b zero on every
-        # bin belonging to half 0, so the two masks occupy disjoint bins and
-        # their intersection is empty. _fill_empty_bins does not rescue it:
-        # it is handed the `occupied` map built from ALL locations, finds no
-        # holes because every in-arena bin has a sample, and returns each
-        # half-map untouched. Every split-half IoU is therefore exactly 0 and
-        # any threshold above 0 rejects the entire library.
-        #
-        # Measured across the 9 September sweep: 0.0 in every band of every
-        # arena. Under the previous 0.25 m binning it was informative, rising
-        # from 0.45 at band 0 to 0.69 at band 5, so the measure is sound and
-        # only its resolution is wrong. Restoring it means scoring the halves
-        # on a deliberately coarser grid than the one used for field extent.
-        if len(sh_iou) and float(np.nanmax(sh_iou)) <= 1e-9:
-            raise ValueError(
-                f"[{tag}] Rule 2 requested (SPLIT_HALF_IOU_MIN="
-                f"{C['SPLIT_HALF_IOU_MIN']}) but every split-half IoU is 0, so "
-                f"it would reject the whole library. The analysis bin "
-                f"({C['BIN_M']:.4f} m) is as fine as the sampling lattice, "
-                f"which puts the two half-maps on disjoint bins. Score the "
-                f"halves on a coarser grid before using Rule 2, or run with "
-                f"SPLIT_HALF_IOU_MIN=None.")
-        pass_rel = pass_cc & (sh_iou >= C['SPLIT_HALF_IOU_MIN'])
-        funnel.append(('rule_2_reliability', int(pass_rel.sum())))
-    else:
-        pass_rel = pass_cc
-
-    surviving = np.flatnonzero(pass_rel)
-    r_mean = 0.5 * (a_ax + b_ax)
-    # Scale bands follow whatever size is measured on, so that under
-    # SIZE_MEASURE='members' the grouping is position-free too -- otherwise
-    # admission would be clean and the scale label it is reported under
-    # would not be.
-    band = assign_bands({'members': r_mem, 'effective': r_eff}.get(
-                            C['SIZE_MEASURE'], r_eq),
+    # Scale bands label a field and group the coverage report. Under
+    # 'members' the label is the radius the member count implies, so a
+    # position-free admission is not reported under a position-derived
+    # label; under 'effective' it is the equivalent honest-field radius.
+    band = assign_bands(r_mem if C['SIZE_MEASURE'] == 'members' else r_eff,
                         r_min, C['BAND_RATIO'])
-
-    # Rule 11 — larger and more reliable fields claim their territory first.
-    order = surviving[np.lexsort((-sh_iou[surviving], -r_eq[surviving]))]
-    if C['SAME_SCALE_COMPETITION']:
-        kept11 = rule11_competition(order, cx, cy, r_mean, band,
-                                    C['SAME_SCALE_SEPARATION'], unit=clu)
-    else:
-        kept11 = list(order)
-    funnel.append(('rule_11_competition', len(kept11)))
-
-    kept, coverage, band_range = rule12_tiling(kept11, band, masks, G, C)  # Rule 12
-    funnel.append(('rule_12_tiling', len(kept)))
+    coverage, band_range = scale_coverage(kept, band, masks, G)
 
     if verbose:
         print(f'[{tag}] funnel: ' + ' -> '.join(f'{n}={c}' for n, c in funnel))
         print(f'[{tag}] scale coverage: '
               + ', '.join(f'S{b}={coverage[b]*100:.0f}%' for b in sorted(coverage))
-              + f'  (kept scales {band_range[0]}..{band_range[1]})')
+              + f'  (scales {band_range[0]}..{band_range[1]})')
         if not kept:
-            print(f'[{tag}] !! Rule 12 admitted no scale — none reached '
-                  f'{100*C["TILING_FRAC_MIN"]:.0f}% coverage. This can only '
-                  f'happen with TILING_FRAC_MIN set above its default of 0.')
+            print(f'[{tag}] !! no field passed the size rule — every '
+                  f'candidate fell outside '
+                  f'[{100*C["RULE8_AREA_FRAC"]:.3f}%, '
+                  f'{100*C["RULE9_AREA_FRAC"]:.0f}%] of the floor')
 
     # --- bank -------------------------------------------------------------
     kept = sorted(kept, key=lambda k: r_eq[k])
@@ -1567,6 +1532,12 @@ def admit_fields(ctx, cfg=None, verbose=True):
             # cell whose ellipse understates it. Written whatever
             # SIZE_MEASURE is, so an old library can still be audited.
             area_eff_m2=float(area_eff[k]), radius_eff_m=float(r_eff[k]),
+            # The untruncated integral. area_eff_full_m2 / area_eff_m2 is
+            # 1 / (1 - AREA_EFF_ALPHA) ... 2 for a clean cell and far larger
+            # for one whose response sprawls below the clip; nothing rejects
+            # on it, so it is the audit trail for the spread the clipped
+            # measure cannot see. See AREA_EFF_NOTE.
+            area_eff_full_m2=float(area_eff_full[k]),
             semi_major_m=float(a_ax[k]), semi_minor_m=float(b_ax[k]),
             elongation=float(elong[k]), orientation_rad=float(theta[k]),
             centroid_x=float(cx[k]), centroid_y=float(cy[k]),
@@ -1583,6 +1554,7 @@ def admit_fields(ctx, cfg=None, verbose=True):
                     'depth', 'n_members', 'sigma_feature', 'peak_response',
                     'radius_members_m',
                     'area_env_m2', 'radius_env_m', 'area_eff_m2',
+                    'area_eff_full_m2',
                     'radius_eff_m', 'semi_major_m', 'semi_minor_m',
                     'elongation', 'orientation_rad', 'centroid_x', 'centroid_y',
                     'dist_to_wall_m', 'scale', 'cc_frac', 'n_components',
@@ -1617,24 +1589,24 @@ def admit_fields(ctx, cfg=None, verbose=True):
         # Each candidate field's cluster (an index into ctx['cand']) and its
         # place among that cluster's subfields, largest first.
         cand_cluster=clu, cand_subfield=sub_id, cand_n_subfields=n_sub,
-        # Rule 1 and 2 diagnostics over all candidates that passed on size,
-        # so the rejection rates are reported and not merely applied.
-        frag_rate=float((cc_frac[pass_size] < C['CC_FRAC_MIN']).mean()) if pass_size.any() else 0.0,
+        # Contiguity and reliability over the admitted fields. Measured and
+        # reported; neither rejects anything. frag_rate is the share whose
+        # largest connected region holds under FRAG_REPORT_FRAC of the mask.
+        frag_rate=float((cc_frac[pass_size] < FRAG_REPORT_FRAC).mean()) if pass_size.any() else 0.0,
         median_cc_frac=float(np.median(cc_frac[pass_size])) if pass_size.any() else 0.0,
-        unreliable_rate=(float((sh_iou[pass_cc] < C['SPLIT_HALF_IOU_MIN']).mean())
-                         if pass_cc.any() and C['SPLIT_HALF_IOU_MIN'] is not None else 0.0),
-        median_split_half_iou=float(np.median(sh_iou[pass_cc])) if pass_cc.any() else 0.0,
+        frag_report_frac=float(FRAG_REPORT_FRAC),
+        median_split_half_iou=float(np.median(sh_iou[pass_size])) if pass_size.any() else 0.0,
         cand_cc_frac=cc_frac, cand_split_half_iou=sh_iou,
         cand_pass_size=pass_size, cand_r_eq=r_eq, cand_elongation=elong,
-        # Which candidates survived each stage, so an audit can ask where a
-        # scale's candidates died -- at size, at contiguity, in competition,
-        # or with the whole scale at tiling -- without re-implementing the
-        # rules and drifting from them (run_prune_audit.py). Callers that dump
+        # Per-candidate measurements, so an audit can ask which candidates
+        # died and where in the size window, without re-implementing the
+        # rule and drifting from it (run_prune_audit.py). There is only one
+        # stage left, so cand_pass_size IS the verdict. Callers that dump
         # this report to JSON already drop arrays, so it costs nothing there.
         cand_area=area, cand_band=band, cand_cx=cx, cand_cy=cy,
-        cand_pass_contiguity=pass_cc,
-        cand_kept_rule11=_index_mask(kept11, n_cand),
-        cand_kept_rule12=_index_mask(kept, n_cand),
+        cand_area_eff=area_eff, cand_area_eff_full=area_eff_full,
+        eff_scale=float(eff), eff_min=float(eff_min), eff_max=float(eff_max),
+        area_eff_alpha=C['AREA_EFF_ALPHA'],
         grid=dict(gx=G['gx'], gy=G['gy'], bin_area=G['bin_area']),
     )
     return bank_df, kept_mu, report

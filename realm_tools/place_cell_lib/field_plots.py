@@ -17,9 +17,10 @@ differ severalfold, and they are coloured by the floor area they cover: area
 is what the field occupies, and it is the unit the recording literature
 reports (Harland et al. 2021).
 
-Note that the ellipses are a PROJECTION. Under the size-only rules a field is
-admitted on how many locations its node holds, with no reference to where
-those locations are; the footprint drawn here is measured afterwards, for
+Note that the ellipses are a PROJECTION. Size is the only admission rule and
+neither way of measuring it reads a position -- the response integral over
+the samples under `--rules effective`, the node's member count under
+`--rules count`; the footprint drawn here is measured afterwards, for
 looking at. A field that appears as a tidy ellipse and one that is scattered
 across the arena are both legitimate cells, and the fragmented ones are worth
 spotting -- a cell that responds in several distant places aliases those

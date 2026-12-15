@@ -136,8 +136,9 @@ if not os.path.exists(BANK):
         '  the entire point of this experiment. It is written beside the',
         '  ensemble by analysis/fit_place_fields.py.')
 
-# One row per LOBE under --rules paper, one per cell under --rules
-# size-only. The raw frame is kept under its own name because anything that
+# One row per cell under either preset; one row per LOBE only if FIELD_UNIT
+# is set to 'subfield', which no preset does. The raw frame is kept under its
+# own name because anything that
 # DRAWS a cell wants every lobe of it; `per_cell` below collapses it for
 # the per-cell columns this controller writes.
 bank_lobes = pd.read_csv(BANK)
