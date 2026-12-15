@@ -9,11 +9,11 @@ the robot is in the north-east, and only the cell's whole response map says
 whether that is a second region the 50% threshold cut away, a broad pedestal
 under the whole arena, or an error in the projection.
 
-THE RESPONSE IS RAW, NOT ROW-NORMALISED, and that is deliberate. The
+THE RESPONSE IS RAW, NOT ROW-NORMALIZED, and that is deliberate. The
 observer divides by the sum over all K cells before the policy sees it, but
 that divisor is one number per LOCATION: it rescales a whole population
 vector and cannot create a response where the cell has none. The question
-here is whether the cell itself answers over there, so the normalisation
+here is whether the cell itself answers over there, so the normalization
 would only add a confound. It is also what the mask was thresholded on, so
 the ellipse drawn on top belongs to the quantity underneath it.
 
@@ -71,7 +71,7 @@ from realm_tools.simulation_lib.arena_paths import arena_xml    # noqa: E402
 # The one overlay: the ellipse the fit drew, exactly as the rest of the
 # analysis uses it. Cyan because it reads against both ends of magma, where
 # white disappears into the peak and black into the floor.
-ELLIPSE_COLOUR = '#00e5ff'
+ELLIPSE_COLOR = '#00e5ff'
 
 
 # --------------------------------------------------------------- one panel
@@ -88,7 +88,7 @@ def draw_cell(ax, m2d, G, lobes, cell_index, cmap='magma', gamma=0.5):
     response BELOW the mask threshold: a region at 15% of the cell's peak is
     invisible on a linear magma ramp and is exactly what would explain a
     cell answering from the far side of the arena. The square root puts 15%
-    at 39% of the colour range. The peak stays saturated either way.
+    at 39% of the color range. The peak stays saturated either way.
     """
     img = np.where(G['in_env'], m2d, np.nan)
     peak = float(np.nanmax(img)) if np.isfinite(img).any() else 0.0
@@ -106,7 +106,7 @@ def draw_cell(ax, m2d, G, lobes, cell_index, cmap='magma', gamma=0.5):
                              width=2 * r['semi_major_m'],
                              height=2 * r['semi_minor_m'],
                              angle=np.degrees(r['orientation_rad']),
-                             facecolor='none', edgecolor=ELLIPSE_COLOUR,
+                             facecolor='none', edgecolor=ELLIPSE_COLOR,
                              lw=0.9, zorder=3))
 
     ax.set_title(str(int(cell_index)), fontsize=7, pad=2.0)
@@ -178,7 +178,7 @@ def response_maps(arena, ensemble_path, use_gpu=True, subsample=None,
     # The ensemble's OWN divisors, never re-measured here. assemble's scales
     # are a property of the dataset they were fitted on; measuring them again
     # would put these features at a different radius from the origin than the
-    # centres sit at, and every response would be wrong with nothing to show
+    # centers sit at, and every response would be wrong with nothing to show
     # for it.
     if ens.scales is None:
         raise SystemExit(f'ERROR: {ensemble_path} carries no channel scales, '
@@ -483,8 +483,30 @@ document.getElementById('next').onclick  = e => {{e.stopPropagation(); open_(cur
 document.getElementById('prev').onclick  = e => {{e.stopPropagation(); open_(cur-1);}};
 document.getElementById('close').onclick = e => {{e.stopPropagation(); shut();}};
 over.onclick = e => {{ if (e.target === over) shut(); }};
+
+// SLIDE KEYS WHEN THIS PAGE IS EMBEDDED. An iframe holds keyboard focus,
+// so a deck around it never sees the keypress and cannot advance. Forward
+// the keys this view is not itself using. PageUp/PageDown always, because
+// that is what a presenter remote sends; the arrows only when nothing
+// inside is listening for them.
+function deckNav(d) {{
+  if (window.parent !== window) {{
+    window.parent.postMessage({{deck: 'nav', dir: d}}, '*');
+  }}
+}}
+
 document.onkeydown = e => {{
-  if (!over.classList.contains('on')) return;
+  if (e.key==='PageDown') {{ deckNav(1); e.preventDefault(); return; }}
+  if (e.key==='PageUp') {{ deckNav(-1); e.preventDefault(); return; }}
+  if (!over.classList.contains('on')) {{
+    // On the grid nothing here wants the arrows.
+    if (e.key==='ArrowRight' || e.key===' ') {{
+      deckNav(1); e.preventDefault();
+    }} else if (e.key==='ArrowLeft') {{
+      deckNav(-1); e.preventDefault();
+    }}
+    return;
+  }}
   if (e.key==='ArrowRight') open_(cur+1);
   else if (e.key==='ArrowLeft') open_(cur-1);
   else if (e.key==='Escape') shut();
@@ -592,7 +614,7 @@ def main():
                     help='inches per panel (default 1.15)')
     ap.add_argument('--dpi', type=int, default=140)
     ap.add_argument('--gamma', type=float, default=0.5,
-                    help='colour ramp exponent (default 0.5). 1.0 is linear '
+                    help='color ramp exponent (default 0.5). 1.0 is linear '
                          'and hides everything below the mask threshold')
     ap.add_argument('--subsample', type=int, default=None,
                     help='use this many collected locations instead of all')
