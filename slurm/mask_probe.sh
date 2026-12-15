@@ -294,10 +294,10 @@ if [[ -d "$OUT_DIR/pano" ]]; then
     SZ_PANO=$(du -sh "$OUT_DIR/pano" 2>/dev/null | cut -f1)
     echo
     echo "--- camera strips: $N_PANO states, $SZ_PANO (not mailed) ---"
-    echo "  Pull them down, then render and encode locally:"
+    echo "  Pull them down, then render and index them locally:"
     echo "    scp -r '$USER@gaivi.cse.usf.edu:$REPO_DIR/$OUT_DIR' data/vpce/mask_probe/"
     echo "    python analysis/mask_state_figure.py --run $TAG --all"
-    echo "    python analysis/mask_video.py --run $TAG"
+    echo "    python analysis/mask_frames_viewer.py --run $TAG"
 fi
 
 "$PYTHON_BIN" - "$ARENA" "$TAG" "$STATUS" "$ELAPSED" "$OUT_DIR" \

@@ -9,41 +9,73 @@ cells were active, and which of them the decision actually rested on.
 
 B AND C ARE DIFFERENT SETS OF CELLS, and that is the point of the pair.
 
-B is WHERE THE ROBOT IS in the encoder's terms: the cells whose fitted
-field contains its position, whether the policy used them or not. C is what
-the POLICY rested on: the minimal-mask set, each field weighted by how far
-the probability of the chosen action falls when that cell alone is deleted.
+B is WHAT THE POPULATION SAID: every cell at or above --active-threshold
+of the largest activation in the state, 0.50 by default. C is what the
+POLICY rested on: the minimal-mask set, each field weighted by how far the
+probability of the chosen action falls when that cell alone is deleted.
 
-B used to be the cells above --active-threshold of the largest activation
-in the state, and that was the wrong cut. Raw responses are not comparable
+READ B AS A CUT ON THE POPULATION, NOT AS A STATEMENT OF WHERE THE ROBOT IS,
+because the two are not the same set. Raw responses are not comparable
 between cells, because a wide cell answers strongly over most of the arena
 while a tight one never reaches the same value anywhere: sigma_feature
 correlates +0.71 with a cell's mean activation across states, and the ten
 loudest cells at a state have median radius_env_m of 1.20 m against the
 bank's 0.50 m. So the cut ranked cells by width, nearly independently of
 where the robot was, and the fields actually holding its position sat at
-median rank 12 of 1014. At the old 0.80 default the panel drew 3 cells and
-missed two thirds of them; reaching all of them by lowering the cut takes
-320 of 1014 fields. `contains` in field_bank.py carries the measurement.
+median rank 12 of 1014, and the cut misses most of them at any setting
+that keeps the panel readable: reaching all of them takes 320 of 1014
+fields. `contains` in field_bank.py carries the measurement, which is why
+panel B is labeled by its criterion rather than by position.
 
-The cells that clear the old cut without holding the robot are still drawn,
-as dashed rings, so the gap between the two criteria is in the figure.
---active-mode population restores the old selection outright.
+WHERE 0.50 COMES FROM. Measured over the 95 and 92 states of the two
+circ_lm10_r10_o10 runs, uniform arena first:
+
+    cut     median     mean      max    frames left with one cell
+    0.80      2, 2   2.9,  3.4   14, 13      28 of 95, 21 of 92
+    0.70      3, 4   4.9,  5.8   24, 24      10 of 95, 14 of 92
+    0.60      5, 5   9.1,  9.7   41, 41       2 of 95,  6 of 92
+    0.50     10, 7  16.4, 17.3   68, 68       0 of 95,  3 of 92
+    0.40     20, 14 31.4, 30.1  125, 104      0 of 95,  1 of 92
+
+Two quantities move against each other. A panel holding one ellipse states
+nothing, and at 0.80 roughly a quarter of the frames were that, which
+across a video reads as the selection flickering in and out; 0.50 leaves
+none on the uniform arena and 3 on the textured one. Against that, the mean
+roughly doubles at each step down and the worst case reaches 68.
+
+THE 68-CELL PANEL WAS CHECKED, not assumed: start 2 step 8 on the uniform
+run. It is dense and it still reads, because field_panel draws largest
+first and scales fill opacity down with field size, so the ellipses
+separate by outline rather than stacking into a wash. 0.40 is where that
+stops being true, at 125 cells.
+
+THE CROWDED FRAMES ARE THE FLAT ONES. Cells clearing the cut correlate
+-0.62 and -0.61 with the state's peak activation, and the top decile by
+count has a median peak of 0.0065 against 0.0163 for the rest. A frame
+reaches 68 because no cell is answering strongly, not because many are, so
+the crowding is a property of the state and drawing it is the honest
+reading of that state rather than a rendering failure.
+
+--active-mode field selects by containment instead, and in that mode the
+cells that clear this cut without holding the robot are drawn as dashed
+rings, so the gap between the two criteria stays visible in the figure.
 
 WHAT "ACTIVATION" MEANS HERE, because it is not a firing rate. The observer
 runs with normalize='row' (`rbf_activations` in place_cells.py), so the raw
-Gaussian response exp(-d²/2r²) is divided by the sum over all 1228 cells:
+Gaussian response exp(-d²/2r²) is divided by the sum over all K cells:
 every observation is a population code summing to 1, and a cell's value is
-its SHARE of that total. Uniform would be 1/1228 = 8.1e-4; the peak cell at
-a typical state here is about 1.0e-2, so roughly 13x uniform.
+its SHARE of that total. On the 1793-cell libraries uniform is 1/1793 =
+5.6e-4 and the median peak is 1.5e-2 on the uniform arena and 1.7e-2 on the
+textured one, so 28x and 31x uniform. The row sums measure 1.0000 either
+way, as they must.
 
 Two consequences. Within one state the row sum is a constant, so the
 ranking and the --active-threshold cut are exactly what they would be on
-the raw response. That is why the old cut cannot be rescued by changing the
-normalisation: the problem is not the row sum, it is that the comparison is
-ACROSS CELLS at a fixed location, when the only comparison that defines a
-field is WITHIN a cell across locations. Panel B now makes that comparison
-through the fitted mask instead. Across states the shares are not
+the raw response. Changing the normalization therefore does nothing to what
+B selects: the cut is a comparison ACROSS CELLS at a fixed location, while
+the comparison that defines a field is WITHIN a cell across locations, and
+no row-wise scaling turns one into the other. --active-mode field makes the
+second comparison, through the fitted mask. Across states the shares are not
 comparable either: the same share can mean very different raw responses
 depending on how many other cells matched, so these numbers must not be
 compared from one step to the next without undoing it, and the row sums are
@@ -62,7 +94,7 @@ connection between the strip and panel A.
 
 DRAFT STATUS: the probe does not yet save camera frames, so unless
 <probe>/panoramas.npz exists the strip is SYNTHESISED here by ray-casting
-the arena XML -- correct geometry, landmark colours and obstacle placement,
+the arena XML -- correct geometry, landmark colors and obstacle placement,
 flat shading, no textures. It is marked as such on the figure. Everything
 below the strip is real throughout.
 """
@@ -105,7 +137,7 @@ CAM_Z = 0.15                         # camera height above the floor, m
 # the synthetic stand-in for the camera strip
 # --------------------------------------------------------------------------
 def _segments(xml_root):
-    """Obstacle segments as (a, b, height) in world metres."""
+    """Obstacle segments as (a, b, height) in world meters."""
     out = []
     for w in xml_root.findall('wall'):
         a = np.array([float(w.get('x1')), float(w.get('y1'))])
@@ -115,7 +147,7 @@ def _segments(xml_root):
 
 
 def _landmarks(xml_root):
-    """Wall panels as (centre, rgb, width, height)."""
+    """Wall panels as (center, rgb, width, height)."""
     out = []
     for lm in xml_root.findall('landmark'):
         out.append((np.array([float(lm.get('x')), float(lm.get('y'))]),
@@ -144,7 +176,7 @@ def synth_panorama(x, y, xml_root, w=CAM_W, h=CAM_H):
     tiles = []
     for theta in THETAS:
         img = np.zeros((h, w, 3), dtype=np.float32)
-        # Columns span the field of view; +0.5 samples pixel centres.
+        # Columns span the field of view; +0.5 samples pixel centers.
         ang = theta + (np.arange(w) + 0.5) / w * FOV - FOV / 2
         dirs = np.stack([np.cos(ang), np.sin(ang)], axis=1)
 
@@ -159,9 +191,9 @@ def synth_panorama(x, y, xml_root, w=CAM_W, h=CAM_H):
         dist = t_wall
         top_h = np.full(w, wall_h)
         col = np.tile(np.array([0.62, 0.60, 0.58]), (w, 1))   # bare wall
-        for centre, rgb, lw, lh in lms:
-            # within half a panel width of the panel centre, along the wall
-            near = np.linalg.norm(hit - centre, axis=1) <= lw / 2
+        for center, rgb, lw, lh in lms:
+            # within half a panel width of the panel center, along the wall
+            near = np.linalg.norm(hit - center, axis=1) <= lw / 2
             col[near] = rgb
             top_h[near] = lh
 
@@ -224,6 +256,35 @@ def solo_importance(model, x, ref, idx, action):
     return np.asarray(out)
 
 
+def robot_marker(ax, x, y, ms=12.0, zorder=12):
+    """Where the robot is, drawn so that it hides nothing underneath it.
+
+    This was a filled dot, and the fill was the problem. Both panels that
+    carry it put the information that matters directly under the robot: B
+    draws the fields holding its position, which at the fine scales are
+    0.2-0.5 m across and sat entirely inside a 10 pt marker, and C's
+    importance mass peaks on the cells it is standing in, so the dot
+    covered the maximum of its own heat map.
+
+    An open ring instead. The interior is empty, so a 0.21 m field and the
+    peak of the heat map both read through it, and the ring still states
+    the position exactly. Black outside, green inside: the pair survives
+    both the light viridis fills of B and the dark end of C's magma_r,
+    neither of which a single color does. The center dot is 1.8 pt, small
+    enough to sit inside the smallest field in the bank without filling it.
+
+    It stays at a high zorder. Letting the fields cover it was the other
+    way to stop the occlusion, and it trades the problem for its mirror:
+    the panel then asserts where the robot is with the marker buried under
+    the thing it is supposed to locate.
+    """
+    ax.plot(x, y, 'o', ms=ms, mfc='none', mec='black', mew=2.0,
+            zorder=zorder)
+    ax.plot(x, y, 'o', ms=ms, mfc='none', mec='limegreen', mew=1.0,
+            zorder=zorder + 0.1)
+    ax.plot(x, y, '.', ms=1.8, color='limegreen', zorder=zorder + 0.1)
+
+
 def field_panel(ax, env, xml_root, sub, values, st, cmap, label,
                 vmin=0.0, vmax=None):
     """Fitted ellipses shaded by `values`, over the robot's position.
@@ -231,16 +292,12 @@ def field_panel(ax, env, xml_root, sub, values, st, cmap, label,
     Largest field first so a 6 m blob cannot bury the small ones it sits on
     -- the failure that took panel D off the methods figure.
 
-    The position dot sits ON TOP. It used to go down first and let the
-    fields cover it, so the panel read as the fields over the place rather
-    than a marker on them, which was fine while the panel drew two or three
-    loud fields from anywhere in the arena. Panel B now draws the fields
-    that CONTAIN the robot, a median of 8 and as many as 18, and a claim
-    about where the robot is cannot be made in a panel that has buried it.
+    The position marker sits on top and is an open ring, so it states
+    where the robot is without covering the fields it is standing in. See
+    robot_marker: a filled dot swallowed every fine-scale field whole.
     """
     draw_env(ax, env, xml_root)
-    ax.plot(st['robot_x'], st['robot_y'], 'o', ms=10, color='limegreen',
-            mec='black', mew=1.2, zorder=12)
+    robot_marker(ax, st['robot_x'], st['robot_y'])
     norm = matplotlib.colors.Normalize(vmin, vmax if vmax is not None
                                        else max(float(np.max(values)), 1e-12))
     order = np.argsort(-(sub['semi_major_m'] * sub['semi_minor_m']).to_numpy())
@@ -263,9 +320,9 @@ def field_panel(ax, env, xml_root, sub, values, st, cmap, label,
                              # face and edge set separately below
                              ))
         # Fill opacity also falls with field size. Two 6 m fields over the
-        # same arena stack their fills into a flat grey wash whatever the
-        # per-patch alpha is, and at a 70% threshold two of them clearing
-        # it together is ordinary. The ring carries the extent; the fill is
+        # same arena stack their fills into a flat gray wash whatever the
+        # per-patch alpha is, and at the thresholds this panel uses two
+        # of them clearing it together is ordinary. The ring carries the extent; the fill is
         # only there to rank the small ones against each other.
         shrink = float(np.clip(1.5 / max(float(r['semi_major_m']), 0.15),
                                0.15, 1.0))
@@ -380,7 +437,7 @@ def render_state(i, ctx, out, tight=True, heat_vmax=None):
         s.set_visible(False)
     axP.set_title('current observation', fontsize=10, pad=22)
     if not real_pano:
-        # Small and off to the side, but never removed: an unlabelled
+        # Small and off to the side, but never removed: an unlabeled
         # ray-cast stand-in in a figure that is otherwise all measurement
         # is the one thing here that could mislead.
         fig.text(0.995, 0.006, 'panorama synthetic — geometry only',
@@ -408,21 +465,19 @@ def render_state(i, ctx, out, tight=True, heat_vmax=None):
     axA.set_xticks([]); axA.set_yticks([])
 
     # --------------------------------------------------------------- B
-    # THE CELLS WHOSE FIELD HOLDS THE ROBOT, not the loudest cells in the
-    # vector. `contains` explains the difference and carries the measured
-    # numbers; the short version is that a cut at a fraction of the state's
-    # largest activation compares one cell's response against another's,
-    # and that comparison ranks cells by width rather than by position. It
-    # put the cells over the robot's own position at median rank 12 of
-    # 1014, so at the old default of 0.80 the panel drew 3 cells and 2 of
-    # every 3 fields holding the robot were missing from it.
+    # THE CELLS AT OR ABOVE --active-threshold OF THIS STATE'S PEAK, 0.50
+    # by default. The cut is a comparison ACROSS cells at one location, so
+    # it ranks partly by field width rather than by position: the cells
+    # holding the robot's own position sit at median rank 12 of 1014, and
+    # the panel draws the loudest handful rather than all of the local
+    # ones. That is a property of the cut and it is the cut the
+    # figure uses; `contains` in field_bank.py carries the measurement and
+    # --active-mode field selects by containment instead.
     #
-    # --active-mode population restores the old cut, for the comparison.
-    #
-    # Coloured by SHARE OF THIS STATE'S PEAK, not by the raw activation.
-    # The observation is row-normalised, so an activation is a share of a
+    # Colored by SHARE OF THIS STATE'S PEAK, not by the raw activation.
+    # The observation is row-normalized, so an activation is a share of a
     # population total that changes from state to state; holding the bar at
-    # [0, 1] makes the colour mean the same thing in every frame, which an
+    # [0, 1] makes the color mean the same thing in every frame, which an
     # absolute scale could not do across a trajectory.
     peak = float(obs.max())
     loud = np.where(obs >= args.active_threshold * peak)[0]
@@ -490,8 +545,10 @@ def render_state(i, ctx, out, tight=True, heat_vmax=None):
     axC.add_patch(plt.Circle(goal_from_xml(xml_root), 0.8,
                          facecolor='none', edgecolor='gold',
                              lw=2.0, zorder=6))
-    axC.plot(st['robot_x'], st['robot_y'], 'o', ms=10, color='limegreen',
-             mec='black', mew=1.2, zorder=11)
+    # Open ring, not a dot: the importance mass peaks on the cells the
+    # robot is standing in, so a filled marker covers the maximum of the
+    # map it is drawn on. robot_marker carries the reasoning.
+    robot_marker(axC, st['robot_x'], st['robot_y'], zorder=11)
     cb = fig.colorbar(im, ax=axC, fraction=0.040, pad=0.03)
     cb.set_label(clabel, fontsize=8)
     cb.ax.tick_params(labelsize=7.5)
@@ -523,26 +580,32 @@ def main():
     ap.add_argument('--step', type=int, default=None,
                     help='default: the median set size on that start')
     ap.add_argument('--active-mode', choices=('field', 'population'),
-                    default='field',
-                    help="what panel B counts as active. 'field' (default): "
-                         'the cells whose fitted field contains the robot, '
-                         'which is 2-18 cells on the states measured so far. '
-                         "'population': every cell at or above "
+                    default='population',
+                    help="what panel B counts as active. 'population' "
+                         '(default): every cell at or above '
                          '--active-threshold of the largest activation in '
-                         'the state, the old behaviour, 1-15 cells at 0.80 '
-                         'and biased toward wide fields wherever the robot is')
+                         "the state, a median of 7-10 cells at the 0.50 "
+                         "default and up to 68. 'field': the cells "
+                         'whose fitted field contains the robot, 2-18 cells '
+                         'on the states measured so far, which selects by '
+                         'position rather than by response')
     ap.add_argument('--field-inflate', type=float, default=1.0,
                     help='scale both semi-axes before testing whether a '
                          'field contains the robot, for a sensitivity check '
                          '(1.0/1.5/2.0 give a median of 8/18/28 cells on '
                          'circ_lm10_r10_o10). Only with --active-mode field')
-    ap.add_argument('--active-threshold', type=float, default=0.80,
+    ap.add_argument('--active-threshold', type=float, default=0.50,
                     help='the population cut: the fraction of the state\'s '
-                         'peak activation a cell must reach. Selects panel B '
-                         'under --active-mode population, and under field '
-                         'mode still picks the cells drawn as dashed rings')
+                         'peak activation a cell must reach (default 0.50, '
+                         'a median of 7-10 cells and a worst case of 68; '
+                         '0.60 gives 5, 0.70 gives 3-4, 0.80 gives 2 and '
+                         'leaves a quarter of the frames holding a single '
+                         'cell; the docstring has the table). '
+                         'Selects panel B under --active-mode population, '
+                         'and under field mode still picks the cells drawn '
+                         'as dashed rings')
     ap.add_argument('--absolute-activation', action='store_true',
-                    help="colour B by the raw share rather than by the "
+                    help="color B by the raw share rather than by the "
                          "fraction of the state's peak; not frame-stable")
     ap.add_argument('--all', action='store_true',
                     help='render every state of every start, as video frames '
@@ -646,7 +709,7 @@ def main():
             if made % 10 == 0:
                 print(f'  {made}/{len(rows)}', flush=True)
     print(f'{made} frames -> {probe}/frames/')
-    print(f'  video:  python analysis/mask_video.py --run {args.run}')
+    print(f'  viewer: python analysis/mask_frames_viewer.py --run {args.run}')
 
 
 if __name__ == '__main__':
