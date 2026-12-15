@@ -34,66 +34,41 @@
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=16G
 #SBATCH --gres=gpu:1080Ti:1
-#SBATCH --exclude=GPU9,GPU22
 #
-# THE EXCLUSION IS BROKEN NODES, NOT CARD CAPABILITY. GPU9 and GPU22 cannot
-# resolve this account: singularity calls getpwuid() and stops with "unknown
-# userid 2281533" before loading anything, so no container runs there at all.
-# Measured 2026-11-30, every section of gl_probe.sh failed on both (jobs
-# 650497, 650498) while GPU3, GPU4, GPU6 and GPU8 ran the same .sif from the
-# same NFS path.
+# GPU9 AND GPU22 WERE EXCLUDED HERE UNTIL 2026-12-15, when the line was
+# lifted on the report that both resolve this account again, putting the
+# 1080 Ti pool back to six nodes. The re-check is at the end of this note.
+# They could not: singularity calls getpwuid() and stopped with "unknown
+# userid 2281533" before loading anything, so no container ran there at all,
+# measured 2026-11-30 with every section of gl_probe.sh failing on both
+# (jobs 650497, 650498) while GPU3, GPU4, GPU6 and GPU8 ran the same .sif
+# from the same NFS path.
 #
-# IT WAS REMOVED ON 2026-12-01 AND PUT BACK THE SAME DAY. Do not remove it
-# again without reading this, because the argument for removing it is a good
-# one and it is wrong.
-#
-# The argument: check_account() already covers these nodes, and covers them
-# better than an exclusion does. It is the first thing preflight() runs, it
-# runs on the HOST before singularity is invoked, and it exits naming the
-# node. So a job that lands on a broken node costs a resubmit rather than a
-# walltime, and excluding on top of a guard that cheap only narrows the
-# queue. All true.
-#
-# What it misses is WHICH node SLURM picks. These nodes are broken, not
-# busy, so they sit IDLE -- and an idle node is the one the scheduler
-# reaches for first. Of the five 32-core 1080 Ti nodes on 2026-12-01, GPU3
-# and GPU6 were fully allocated, GPU4 was at 16/32, and the only two idle
-# were GPU8 and GPU9. Submitting two collections to run in parallel put one
-# on GPU8 and one on GPU9, where it died in seconds (job 652391). The
-# failure is cheap per job but it is not occasional: it is every submission,
-# and it reliably kills the job you wanted running. A cheap failure that
-# happens every time is just a broken node you have chosen to keep in the
-# pool.
-#
-# THE CAUSE IS KNOWN, and it is nsswitch drift between nodes rather than
-# anything to do with this repo, the image, or AD being down. Measured
-# 2026-12-01, jobs 652406 and 652408:
+# The cause was nsswitch drift between nodes, not Kerberos, not AD and
+# nothing to do with this repo (jobs 652406, 652408):
 #
 #     GPU8   passwd: files slurm         <- resolves
-#     GPU9   passwd: files sss systemd   <- does not
+#     GPU9   passwd: files sss systemd   <- did not
 #
-# The working nodes resolve accounts through nss_slurm, which reads the user
-# out of the job credential slurmd is already holding, so they never ask AD
-# at all. GPU9 and GPU22 were left on the stock SSSD path, and SSSD is not
-# answering there. `id` shows it exactly: GPU8 prints
-# uid=2281533(chamilton4@forest.usf.edu) with every group named, GPU9 prints
-# the same uid and gids as bare numbers. SLURM is delivering the right uid,
-# gid and supplementary groups on both -- only the mapping to names is
-# missing.
+# The working nodes read the user out of the job credential slurmd is
+# already holding and never ask AD. GPU9 and GPU22 were left on the stock
+# SSSD path with SSSD not answering, so SLURM delivered the right uid, gid
+# and supplementary groups and only the mapping to names was missing.
 #
-# So the fix is one line per node, making /etc/nsswitch.conf match the
-# working ones, and not a Kerberos or domain-join investigation. Worth
-# stating in the ticket: the two cost very different amounts of admin time.
-# It breaks every container job on those machines, not just this one.
+# WHY A CHEAP FAILURE WAS WORTH AN EXCLUSION, which is the part to remember
+# if this returns. check_account() in preflight() catches it on the host
+# before singularity is invoked and exits naming the node, so landing on a
+# broken node cost a resubmit and not a walltime. But broken nodes are idle
+# nodes, and an idle node is the one the scheduler reaches for first, so it
+# was not an occasional failure: it was every submission, and it reliably
+# killed the job you wanted running.
 #
-# To re-check, and to produce the comparison a ticket needs:
+# check_account() stays and is the guard either way. To re-check a node:
 #
 #     for N in GPU8 GPU9; do echo "=== $N ==="; srun --nodelist=$N \
 #       --gres=gpu:1080Ti:1 --time=00:02:00 bash -c \
 #       'id; getent passwd "$(id -u)" || echo FAILS; \
 #        grep -E "^(passwd|group):" /etc/nsswitch.conf'; done
-#
-# When GPU9 prints a name, this --exclude line should go.
 #
 # Two checks that LOOK diagnostic from inside a job and are not. `systemctl
 # is-active sssd` returns "Transport endpoint is not connected" on every

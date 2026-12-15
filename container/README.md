@@ -667,23 +667,25 @@ Two consequences:
   instead of leaving singularity's `unknown userid` to be interpreted. It
   asks `getent passwd $(id -u)`, which is the same name service
   `getpwuid()` uses, so it predicts the failure exactly.
-- **The four Webots job scripts carry `--exclude=GPU9,GPU22`,** because
-  those two cannot resolve this account. That is *broken nodes*, a different
-  thing from the card-capability list `--gres=gpu:1080Ti:1` replaced, and it
-  is meant to be temporary.
+- **The four Webots job scripts carried `--exclude=GPU9,GPU22` until
+  2026-12-15,** when it was lifted on the report that both resolve the
+  account again, putting the 1080 Ti pool back to six nodes. That exclusion was *broken nodes*, a different thing
+  from the card-capability list `--gres=gpu:1080Ti:1` replaced, and it was
+  always meant to be temporary.
 
-  **It was removed on 2026-12-01 and restored the same day.** Worth knowing
-  before removing it again, because the argument for removing it is sound
-  and still wrong. The argument is that `check_account()` covers these nodes
-  better than an exclusion does — it runs on the host before singularity and
-  exits in seconds naming the node, so a bad node costs a resubmit, not a
-  walltime. What that misses is which node the scheduler picks: these nodes
-  are broken rather than busy, so they sit **idle**, and idle is what SLURM
-  reaches for first. Two collections submitted to run in parallel put one on
-  GPU8 and one on GPU9, where it died (job 652391). A cheap failure that
-  happens on every submission is just a broken node kept in the pool.
+  **It had been removed once before, on 2026-12-01, and restored the same
+  day.** Worth knowing if this returns, because the argument for removing
+  it is sound and was still wrong at the time. The argument is that
+  `check_account()` covers these nodes better than an exclusion does — it
+  runs on the host before singularity and exits in seconds naming the node,
+  so a bad node costs a resubmit, not a walltime. What that misses is which
+  node the scheduler picks: broken nodes are not busy, so they sit **idle**,
+  and idle is what SLURM reaches for first. Two collections submitted to run
+  in parallel put one on GPU8 and one on GPU9, where it died (job 652391). A
+  cheap failure that happens on every submission is just a broken node kept
+  in the pool.
 
-  To test whether the account resolves yet:
+  To test whether the account resolves:
 
   ```bash
   srun --nodelist=GPU9 --gres=gpu:1080Ti:1 --time=00:02:00 getent passwd "$(id -u)"
@@ -708,10 +710,12 @@ Two consequences:
   than a domain-join investigation, and it breaks every container job on
   those machines rather than only these.
 
-  `container/pull.sh` keeps an exclusion of its own for a different reason:
-  its `--gres` exists to keep the pull off storage and infrastructure nodes
-  where this account does not exist at all (job 650246), not to select a
-  card.
+  `container/pull.sh` keeps its `--exclude=GPU9,GPU22`, for a reason the
+  account fix does not touch: GPU22 ran job 650245 out of free disk on
+  `/tmp` at 1 GB, and mksquashfs needs the space. Its `--gres` is a
+  separate guard again, there to keep the pull off storage and
+  infrastructure nodes where this account does not exist at all (job
+  650246), not to select a card.
 
 And the check that produced the earlier `SKIPPED` rows was wrong too: it read
 any non-zero exit from `singularity exec ... test -x` as "the binary is
