@@ -509,6 +509,37 @@ else:
         stopper.stop_reason = None
         stopper.min_episodes_next = stopper.episodes + ESR_WINDOW
 
+        # HAND THE ENVIRONMENT BACK TO SB3 BEFORE RESUMING.
+        #
+        # greedy_extra_steps drove `env` directly, so the last rollout it ran
+        # has already ended -- start 3 reached the goal in job 672991 -- and
+        # Monitor.needs_reset is True. SB3 deliberately does NOT reset the
+        # environment on consecutive learn() calls:
+        #
+        #     if reset_num_timesteps or self._last_obs is None:
+        #         self._last_obs = self.env.reset()
+        #
+        # and this loop passes reset_num_timesteps=False to keep the step
+        # count, so neither branch fires. The first collect_rollouts step
+        # then lands on a finished episode and Monitor raises "Tried to step
+        # environment that needs reset" -- the exact error greedy_extra_steps
+        # documents and believed it had avoided by running BETWEEN learn()
+        # calls. Between them is where the reset is skipped.
+        #
+        # Clearing _last_obs makes _setup_learn perform the reset through
+        # SB3's own path rather than this file reaching into the VecEnv.
+        # _last_episode_starts goes with it on PPO: without it the next
+        # advantage estimate bootstraps across a discontinuity that is not an
+        # episode boundary SB3 ever saw. DQN is off-policy and has no such
+        # attribute, hence the guard.
+        #
+        # Job 672991 is the first run that ever reached this branch: it needs
+        # a greedy check to FAIL, and every earlier run converged on its
+        # first check and left the loop through the `break` above.
+        model._last_obs = None
+        if hasattr(model, '_last_episode_starts'):
+            model._last_episode_starts = np.ones((model.n_envs,), dtype=bool)
+
     model.save(MODEL_PATH)
     stop = stopper.summary()
     if (stop['stop_reason'] in ('episode_budget_exhausted',
