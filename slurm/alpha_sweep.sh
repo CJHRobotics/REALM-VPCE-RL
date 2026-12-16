@@ -34,7 +34,11 @@
 # ------------------------------------------------------------- SLURM header
 #SBATCH --job-name=alphasweep
 #SBATCH --partition=general
-#SBATCH --time=10:00:00
+#SBATCH --time=01:00:00
+#
+# About 10 minutes measured on the r = 10 arenas at ten alphas. The hour is
+# headroom for a finer --alphas or a slow node; it was 10 h, which was a
+# guess and queued badly for what the job actually does.
 #SBATCH --nodes=1
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=32G

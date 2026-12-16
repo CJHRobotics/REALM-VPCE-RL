@@ -62,7 +62,7 @@
 # ------------------------------------------------------------- SLURM header
 #SBATCH --job-name=fitfields
 #SBATCH --partition=general
-#SBATCH --time=16:00:00
+#SBATCH --time=02:00:00
 #SBATCH --nodes=1
 #SBATCH --cpus-per-task=16
 #SBATCH --mem=64G
@@ -96,15 +96,18 @@
 # is long. If this is ever OOM-killed, --subsample is the lever: the cost is
 # quadratic in locations, so halving N quarters both the matrix and the time.
 #
-# Time: the Gram matrix goes on the GPU, but Ward linkage is sequential and
-# stays in scipy on the CPU, which is most of what the budget is for. The
-# 16 h is the old 8 h for the fit plus room for the sweep, which was a 10 h
-# job of its own; both numbers were headroom-heavy, so the sum is generous
-# rather than tight. A single arena and channel set is far quicker.
+# Time: MEASURED, not guessed -- about 3 minutes to fit and 10 to sweep on
+# the r = 10 arenas at the visual channel set, so ~13 minutes of work. The
+# 2 h is an order of magnitude of headroom for a wider channel set, a slower
+# node, or a finer --alphas, and nothing more. It replaced 16 h, which was
+# the old fit budget (8 h) added to the old standalone sweep budget (10 h);
+# both of those were themselves guesses, and asking for 16 h to do 13 minutes
+# of work only queues the job behind everything.
 #
-# If it ever does time out, it times out in the SWEEP: the ensemble and the
-# bank are written and the figures mailed before the sweep starts, so the
-# irreplaceable part is already on disk and
+# Raise it if a run is ever killed at the limit rather than trimming it to
+# fit. If it does time out it times out in the SWEEP: the ensemble and the
+# bank are written before the sweep starts, so the irreplaceable part is
+# already on disk and
 # `sbatch slurm/alpha_sweep.sh <arena> --ensemble <path>` finishes the job.
 # --------------------------------------------------------------------------
 
