@@ -173,8 +173,16 @@ def main():
     n = len(alphas)
     cols = min(args.cols, n)
     rows = int(np.ceil(n / cols))
+    # MARGINS IN INCHES, converted to fractions at the end. The caption
+    # under a panel, the legend and the colour bar caption need a fixed
+    # amount of room; expressed as fractions they shrink with the figure and
+    # a one-row sweep -- three alphas for a slide -- put the legend through
+    # the captions.
+    PAD_T, PAD_B, PAD_R = 0.78, 0.92, 1.45
+    fig_w = 2.65 * cols + PAD_R
+    fig_h = 2.95 * rows + PAD_T + PAD_B
     fig, axes = plt.subplots(rows, cols, squeeze=False,
-                             figsize=(2.65 * cols + 1.5, 2.95 * rows + 0.9))
+                             figsize=(fig_w, fig_h))
     ext = (xc[0], xc[-1], yc[0], yc[-1])
 
     print(f'{name}: {n_cells} cells, {n} alphas, grid '
@@ -211,9 +219,12 @@ def main():
     # margin. Letting colorbar() steal space from `axes` and then saving with
     # bbox_inches='tight' is two layout passes fighting: the bar landed on
     # top of the last column and clipped its caption.
-    fig.subplots_adjust(left=0.015, right=0.885, top=0.855, bottom=0.095,
-                        wspace=0.04, hspace=0.26)
-    cax = fig.add_axes([0.905, 0.20, 0.014, 0.52])
+    right = 1.0 - PAD_R / fig_w
+    bottom = PAD_B / fig_h
+    fig.subplots_adjust(left=0.015, right=right, top=1.0 - PAD_T / fig_h,
+                        bottom=bottom, wspace=0.04, hspace=0.26)
+    cax = fig.add_axes([right + 0.022, bottom + 0.08, 0.16 / fig_w,
+                        (1.0 - PAD_T / fig_h - bottom) * 0.72])
     cb = fig.colorbar(matplotlib.cm.ScalarMappable(norm=norm, cmap=cmap),
                       cax=cax)
     cb.set_label(f'cells above their own clip  (of {n_cells}, log scale)',
@@ -227,7 +238,7 @@ def main():
               label='blank: never sampled (wall margin and obstacles)'),
         Line2D([0], [0], color='0.35', lw=1.4, label='obstacle'),
     ], loc='lower center', ncol=3, fontsize=8.5, frameon=False,
-        bbox_to_anchor=(0.45, 0.005))
+        bbox_to_anchor=(right / 2, 0.1 / fig_h))
 
     unsampled = float((in_env & ~occupied).sum() / max(in_env.sum(), 1))
     fig.suptitle(f'{arena} — how much of the population answers for each '
