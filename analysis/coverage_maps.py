@@ -37,10 +37,13 @@ is not a value, so it is drawn as absence; the arena outline says which
 blank is inside the wall and the obstacle lines say why it is blank.
 
 Every panel shares one colour scale, so the panels can be read against each
-other; that is the whole point of a sweep. The scale is logarithmic because
-the count spans more than an order of magnitude across alpha (a median
-around 230 cells at alpha 0.05 against 7 at 0.50) and a linear ramp would
-leave the high-alpha panels flat.
+other; that is the whole point of a sweep. The scale is linear, and the
+consequence is worth knowing: the count spans more than an order of
+magnitude across alpha, a median around 230 cells at alpha 0.05 against 7
+at 0.50, so the high-alpha panels sit near the bottom of the ramp and
+their internal structure is compressed. That is the honest picture of the
+magnitudes -- the collapse is the result -- and `--alphas` draws a subset
+when the structure within one of them is the question instead.
 
     python analysis/coverage_maps.py \\
         --npz analysis/figures/alpha_sweep/<name>_alpha_coverage.npz
@@ -134,6 +137,12 @@ def main():
                     help='panels per row (default 5)')
     ap.add_argument('--alphas', default=None,
                     help='comma list to draw a subset, e.g. 0.1,0.3,0.5')
+    ap.add_argument('--vmax', type=float, default=None,
+                    help='top of the colour scale, in cells. Default is the '
+                         'largest count in any panel drawn, which one hot '
+                         'region can pin high enough to flatten the rest on '
+                         'a linear ramp; bins above --vmax take the darkest '
+                         'colour and the bar says so')
     ap.add_argument('--dpi', type=int, default=140)
     args = ap.parse_args()
 
@@ -165,10 +174,19 @@ def main():
     # ONE SCALE FOR EVERY PANEL. Small multiples whose panels each carry
     # their own scale are five pictures, not one sweep: the eye reads them
     # as comparable and they are not.
-    top = int(max(1, cover_all.max()))
+    hard_top = int(max(1, cover_all.max()))
+    top = int(args.vmax) if args.vmax else hard_top
+    top = max(top, 1)
+    clipped = top < hard_top
     cmap = matplotlib.colors.ListedColormap(
         plt.get_cmap(RAMP)(np.linspace(RAMP_FLOOR, 1.0, 256)))
-    norm = matplotlib.colors.LogNorm(vmin=1, vmax=top)
+    # vmin is 1, not 0: zero is never drawn through the ramp (it is a dead
+    # bin or an unsampled one), so the ramp's light end should mean the
+    # smallest count that IS drawn.
+    norm = matplotlib.colors.Normalize(vmin=1, vmax=top)
+    if clipped:
+        print(f'  colour scale capped at {top} of a real maximum of '
+              f'{hard_top}')
 
     n = len(alphas)
     cols = min(args.cols, n)
@@ -227,8 +245,9 @@ def main():
                         (1.0 - PAD_T / fig_h - bottom) * 0.72])
     cb = fig.colorbar(matplotlib.cm.ScalarMappable(norm=norm, cmap=cmap),
                       cax=cax)
-    cb.set_label(f'cells above their own clip  (of {n_cells}, log scale)',
-                 fontsize=9)
+    cb.set_label(f'cells above their own clip  (of {n_cells})'
+                 + (f'\ndarkest is {top}+, up to {hard_top}' if clipped
+                    else ''), fontsize=9)
     cb.ax.tick_params(labelsize=8)
 
     fig.legend(handles=[
