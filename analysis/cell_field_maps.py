@@ -276,6 +276,11 @@ def response_maps(arena, ensemble_path, use_gpu=True, subsample=None,
     occupied = np.zeros(G['gx'] * G['gy'], dtype=bool)
     occupied[R._bin_indices(xy, G)] = True
     occupied = occupied.reshape(G['gx'], G['gy'])
+    # ON G, not in the return: three callers unpack this function's tuple and
+    # widening it has broken them before. A grid dict is where a property of
+    # the grid belongs anyway, and which bins hold a sample is one -- it is
+    # what tells "no cell answers here" apart from "nobody ever stood here".
+    G['occupied'] = occupied
     maps = np.stack([R._fill_empty_bins(resp[k].reshape(G['gx'], G['gy']),
                                         occupied, G['in_env'])
                      for k in range(len(resp))])

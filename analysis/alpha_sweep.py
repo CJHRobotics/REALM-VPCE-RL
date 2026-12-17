@@ -111,6 +111,43 @@ def clip_facts(m2d, in_env, bin_area, alpha):
                 cc=round(float(big) / n, 3), nc=int(nc))
 
 
+def active_mask(maps, in_env, alpha):
+    """(n_cells, n_in_env) bool: which cells are above their own clip where.
+
+    THE ONE DEFINITION OF "ON" in this module. The arena summary and the
+    coverage map are the same count asked at two resolutions -- one number
+    for the floor, one number per bin -- and a second copy of these four
+    lines is a second definition that would drift from this one.
+
+    The clip is per cell, against that cell's own peak over the arena,
+    because that is what the encoder does: `alpha * peak_response` is an
+    absolute level for one cell and is not comparable between cells.
+    """
+    inside = maps[:, in_env]                       # (n_cells, n_in_env)
+    peaks = inside.max(axis=1)
+    # A cell with no response anywhere is on nowhere rather than on
+    # everywhere, which is what 0 >= 0 would give.
+    peaks = np.where(peaks > 0, peaks, np.inf)[:, None]
+    return inside >= alpha * peaks
+
+
+def coverage_map(maps, in_env, alpha):
+    """HOW MANY CELLS ARE ON at each bin, as a grid shaped like `in_env`.
+
+    The quantity the dead-spot figure draws. Note what it is NOT: the sum
+    of the activations. The encoder row-normalises, so a sum over cells is
+    1 wherever anything fires and 0 where nothing does -- the same binary
+    picture as `dead` and no gradient at all. A COUNT says how much of the
+    population answers for a place, which is the thing that varies.
+
+    Outside `in_env` the count is 0, which is also what a dead bin holds;
+    the figure separates them by drawing `in_env` and the sampled mask.
+    """
+    cover = np.zeros(in_env.shape, dtype=np.int32)
+    cover[in_env] = active_mask(maps, in_env, alpha).sum(axis=0)
+    return cover
+
+
 def arena_facts(maps, in_env, bin_area, alpha):
     """What a clip at `alpha` does to the library as a whole.
 
@@ -120,12 +157,7 @@ def arena_facts(maps, in_env, bin_area, alpha):
     high alpha can go: a position with no cell above threshold is one the
     policy cannot tell from any other such position.
     """
-    inside = maps[:, in_env]                       # (n_cells, n_in_env)
-    peaks = inside.max(axis=1)
-    # A cell with no response anywhere is on nowhere rather than on
-    # everywhere, which is what 0 >= 0 would give.
-    peaks = np.where(peaks > 0, peaks, np.inf)[:, None]
-    on = inside >= alpha * peaks
+    on = active_mask(maps, in_env, alpha)
     cover = on.sum(axis=0)
     return dict(alpha=round(float(alpha), 4),
                 cover_med=float(np.median(cover)),
@@ -405,7 +437,7 @@ def main():
                            a_env=round(a_env, 2), a_eff=round(a_eff, 1),
                            spread=round(a_eff * LN2 / max(a_env, 1e-9), 1)))
 
-    frames, rows, lobes_csv = [], 0, []
+    frames, rows, lobes_csv, covers = [], 0, [], []
     for a in alphas:
         tag = f'{int(round(a * 1000)):03d}'
         sprite = f'{out_dir}/{name}_alpha{tag}_sprite.png'
@@ -417,6 +449,7 @@ def main():
                 lobes_csv.append((round(a, 4), int(c), j, round(cx, 4),
                                   round(cy, 4), round(a_ax, 4),
                                   round(b_ax, 4), round(th, 5)))
+        covers.append(coverage_map(allmaps, in_env, a))
         env = arena_facts(allmaps, in_env, bin_area, a)
         cf = [clip_facts(shown[n], in_env, bin_area, a)
               for n in range(len(cells))]
@@ -459,6 +492,36 @@ def main():
     _nl = len(lobes_csv) / max(len(alphas), 1)
     print(f'  lobes -> {lobes_path}  ({len(lobes_csv)} rows, '
           f'{_nl:.0f} ellipses per alpha over {len(cells)} cells)', flush=True)
+    # THE COVERAGE MAPS, one grid per alpha. Everything else this job
+    # writes is per CELL; this is the only per-PLACE output, and it is the
+    # one that answers where the arena goes quiet. It travels as an npz
+    # rather than inside the facts JSON because it is an array, and as
+    # int16 because the count cannot exceed the library size.
+    #
+    # `occupied` rides along and is not decoration. `in_env` is the disc
+    # minus the wall margin and says nothing about the obstacles, so a bin
+    # the robot could never stand in reads as a dead bin. Shipping the
+    # sampled mask lets the figure separate "no cell answers here" from
+    # "nobody ever stood here", which is most of the floor that looks dead
+    # at a low alpha.
+    cov_path = f'{out_dir}/{name}_alpha_coverage.npz'
+    occupied = G.get('occupied')
+    np.savez_compressed(
+        cov_path,
+        alphas=np.asarray(alphas, dtype=np.float32),
+        cover=np.stack(covers).astype(np.int16),
+        in_env=in_env,
+        occupied=(occupied if occupied is not None
+                  else np.ones_like(in_env, dtype=bool)),
+        xc=np.asarray(G['xc'], dtype=np.float32),
+        yc=np.asarray(G['yc'], dtype=np.float32),
+        bin_m=np.float32(G['bin_m']),
+        n_cells=np.int32(len(allmaps)),
+        arena=np.str_(args.arena),
+        name=np.str_(name))
+    print(f'  coverage -> {cov_path}  '
+          f'({len(alphas)} x {in_env.shape[0]}x{in_env.shape[1]} grid, '
+          f'{os.path.getsize(cov_path)/1e6:.1f} MB)', flush=True)
     total = sum(os.path.getsize(f'{out_dir}/{fr["sprite"]}') for fr in frames)
     print(f'  facts -> {out}', flush=True)
     print(f'  {len(frames)} sprites, {total/1e6:.0f} MB to copy', flush=True)

@@ -30,7 +30,7 @@ import numpy as np                                             # noqa: E402
 import matplotlib                                              # noqa: E402
 matplotlib.use('Agg')
 
-from alpha_sweep import (arena_facts, clip_facts,              # noqa: E402
+from alpha_sweep import (arena_facts, clip_facts, coverage_map,  # noqa: E402
                          ellipses_from_mask, parse_alphas, pick_cells)
 from realm_tools.place_cell_lib.rules import field_shape       # noqa: E402
 
@@ -310,6 +310,66 @@ def test_a_clip_that_leaves_nothing_draws_nothing():
     speck[10, 10] = speck[10, 11] = True
     assert ellipses_from_mask(speck, G) == [], 'a 2-bin speck got an ellipse'
     return 'empty mask and a sub-three-bin speck both give no ellipse'
+
+
+def test_the_coverage_map_and_the_summary_are_one_count():
+    """The figure and the facts line must not be able to disagree.
+
+    arena_facts reports the median and the dead share as single numbers;
+    coverage_map reports the same count per bin. They go through
+    active_mask together, and this is what says so.
+    """
+    a, in_env = gaussian(cx=-4.0, cy=0.0, sigma=1.5)
+    b, _ = gaussian(cx=4.0, cy=0.0, sigma=1.5)
+    maps = np.stack([a, b])
+    for alpha in (0.05, 0.25, 0.5):
+        f = arena_facts(maps, in_env, BIN ** 2, alpha)
+        cov = coverage_map(maps, in_env, alpha)[in_env]
+        assert float(np.median(cov)) == f['cover_med'], (alpha, f)
+        assert round(float((cov == 0).mean()), 4) == f['dead'], (alpha, f)
+    return 'the per-bin count medians and deads to the summary, at 3 alphas'
+
+
+def test_coverage_is_zero_off_the_floor():
+    """Outside in_env the map holds 0, the same value a dead bin holds.
+
+    They are told apart by the masks the figure is given, never by the
+    count, so the count outside has to be the quiet one.
+    """
+    m, in_env = gaussian()
+    cov = coverage_map(np.stack([m]), in_env, 0.5)
+    assert cov.shape == in_env.shape, cov.shape
+    assert not cov[~in_env].any(), 'a bin outside the arena was counted'
+    return 'bins outside the arena count nothing'
+
+
+def test_coverage_only_falls_as_alpha_rises():
+    """A higher clip can only switch cells off, never on -- bin by bin."""
+    maps = np.stack([gaussian(cx=x, cy=y, sigma=s)[0]
+                     for x, y, s in ((-5, 0, 2.0), (5, 0, 1.0), (0, 5, 3.0))])
+    _, in_env = gaussian()
+    prev = None
+    for alpha in (0.05, 0.1, 0.2, 0.35, 0.5):
+        cov = coverage_map(maps, in_env, alpha)
+        if prev is not None:
+            assert (cov <= prev).all(), f'coverage rose at alpha {alpha}'
+        prev = cov
+    return 'raising alpha never lights a bin that was dark'
+
+
+def test_a_silent_cell_adds_nothing_to_the_count():
+    """The 0 >= 0 trap again, in the shape the figure draws.
+
+    Ungarded, a cell with no response anywhere is on at every bin and the
+    whole map reads one cell higher than it is -- and no bin is ever dead,
+    so the figure would show no dead spots at all.
+    """
+    m, in_env = gaussian(cx=-6.0, cy=-6.0, sigma=1.0)
+    live = coverage_map(np.stack([m]), in_env, 0.5)
+    with_dead = coverage_map(np.stack([m, np.zeros_like(m)]), in_env, 0.5)
+    assert (live == with_dead).all(), 'a silent cell changed the count'
+    assert (with_dead[in_env] == 0).any(), 'a silent cell filled the floor'
+    return 'a cell with no response leaves every bin count untouched'
 
 
 def main():
