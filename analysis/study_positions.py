@@ -189,8 +189,12 @@ def heldout_grid(R, segs, wall_margin, clearance, spacing, dense):
 def write_csv(path, pts):
     with open(path, 'w', newline='') as fh:
         w = csv.writer(fh)
-        w.writerow(['x', 'y'])
-        w.writerows(pts)
+        # theta, because collect_data teleports with pos.theta before it
+        # spins through the eight headings. It is 0 for every row: the
+        # panorama is world-aligned, so where the robot starts facing
+        # changes nothing about what is captured.
+        w.writerow(['x', 'y', 'theta'])
+        w.writerows((x, y, 0.0) for x, y in pts)
 
 
 def main():

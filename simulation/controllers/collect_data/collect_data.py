@@ -207,7 +207,12 @@ for maze_index, maze in enumerate(maze_files):
     print(f"Collecting data: {maze}  ({maze_index + 1}/{len(maze_files)})")
     print(f"{'='*50}")
 
-    out_path = 'data/vpce/collect_data/' + maze
+    # REALM_OUT_NAME renames the dataset without renaming the arena, so a
+    # second grid over the SAME world -- the alpha study's held-out
+    # positions, say -- does not overwrite the collection everything else
+    # was fitted on.
+    out_path = 'data/vpce/collect_data/' + (
+        os.environ.get('REALM_OUT_NAME') or maze)
     # The skip is existence-only: it cannot tell a current dataset from one
     # collected before the landmarks were resized, or from a truncated file
     # left by a killed job. REALM_FORCE=1 recollects and overwrites.
@@ -224,8 +229,13 @@ for maze_index, maze in enumerate(maze_files):
     robot.load_environment(arena_xml(maze), floor_texture='carpet')
     env_loaded = True
 
-    positions_path = arena_positions(maze)
+    # REALM_POSITIONS points the capture at an arbitrary grid for this
+    # world. The arena still supplies the geometry and the textures; only
+    # where the robot stands changes.
+    positions_path = os.environ.get('REALM_POSITIONS') or arena_positions(maze)
     if not os.path.exists(positions_path):
+        if os.environ.get('REALM_POSITIONS'):
+            raise SystemExit(f'REALM_POSITIONS={positions_path} does not exist')
         positions_path = os.path.join(os.path.dirname(positions_path),
                                       POSITIONS_FILE_FALLBACK)
     positions = pd.read_csv(positions_path)

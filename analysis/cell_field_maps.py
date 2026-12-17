@@ -129,7 +129,7 @@ def draw_cell(ax, m2d, G, lobes, cell_index, cmap='magma', gamma=0.5):
 # ------------------------------------------------------------- the measure
 
 def response_maps(arena, ensemble_path, use_gpu=True, subsample=None,
-                  seed=0):
+                  seed=0, dataset=None):
     """(maps, G, n_locations, area_eff_full, ceiling_full): one per cell.
 
     Binning goes through the same `_grid_setup` / `environment_readout` the
@@ -164,7 +164,11 @@ def response_maps(arena, ensemble_path, use_gpu=True, subsample=None,
             f'together, and nothing downstream would notice.\n'
             f'  Pass --ensemble for {arena}, or --arena {fitted_on!s}.')
 
-    data_path = f'{REPO}/data/vpce/collect_data/{arena}.h5'
+    # `dataset` is for measuring one arena's library on locations it was
+    # not fitted at: same world, same geometry, a different grid. The
+    # arena still names the XML and still has to match the ensemble.
+    data_path = (os.path.join(REPO, dataset) if dataset
+                 else f'{REPO}/data/vpce/collect_data/{arena}.h5')
     if not os.path.exists(data_path):
         raise SystemExit(f'ERROR: no dataset at {data_path}\n'
                          f'  Collect it first:  sbatch slurm/collect_data.sh '

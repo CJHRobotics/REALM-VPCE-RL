@@ -376,6 +376,10 @@ def main():
                          'ACT_THRESH, instead of refitting it to what the '
                          'clip leaves at each alpha. The old behaviour, kept '
                          'for comparing the fit against the cut')
+    ap.add_argument('--dataset', default=None,
+                    help='read the locations from this dataset instead of '
+                         'the arena\u2019s own collection, for sweeping a '
+                         'library over positions it was not fitted at')
     ap.add_argument('--subsample', type=int, default=None)
     ap.add_argument('--no-gpu', action='store_true')
     ap.add_argument('--out-dir', default=None)
@@ -392,6 +396,11 @@ def main():
     bank_path = args.bank or ens_path.replace('.h5', '_bank.csv')
     bank = pd.read_csv(bank_path)
     name = os.path.splitext(os.path.basename(ens_path))[0]
+    # A sweep over another grid is a different measurement of the same
+    # library and must not land on the first one's filenames.
+    if args.dataset:
+        name += '_' + os.path.splitext(os.path.basename(args.dataset))[0] \
+            .replace(args.arena, '').strip('_')
     out_dir = args.out_dir or f'{REPO}/analysis/figures/alpha_sweep'
     os.makedirs(out_dir, exist_ok=True)
 
@@ -408,7 +417,7 @@ def main():
     else:
         maps, G, n_loc, area_eff, _ = response_maps(
             args.arena, ens_path, use_gpu=not args.no_gpu,
-            subsample=args.subsample)
+            subsample=args.subsample, dataset=args.dataset)
         if max(cells) >= len(maps):
             raise SystemExit(
                 f'the bank names cell {max(cells)} and the ensemble has '

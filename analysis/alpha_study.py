@@ -199,6 +199,12 @@ def main():
                     help='build from the data already on this machine')
     ap.add_argument('--probe', default='circ_lm10_r10_o10_tex_ppo_s0_a50_vgl',
                     help='mask probe run the demo path view is built from')
+    ap.add_argument('--paths-json', default=None,
+                    help='<arena>_path_activations.json from '
+                         'analysis/path_activations.py. Without it, and '
+                         'without one in data/vpce/alpha_study, the path '
+                         'view falls back to replaying the probe run\u2019s '
+                         'saved panoramas, which is what --demo does'),
     ap.add_argument('--top', type=int, default=TOP_N)
     ap.add_argument('--out', default=None)
     args = ap.parse_args()
@@ -228,17 +234,28 @@ def main():
     print('  floor panels')
     cov = coverage_payload(f'{swept}/{lib}_alpha_coverage.npz')
 
-    print('  path responses')
-    from realm_tools.place_cell_lib.place_cells import VisualPlaceCellEnsemble
-    ens_path = f'{REPO}/data/vpce/place_fields/{lib}.h5'
-    if not os.path.exists(ens_path):
-        raise SystemExit(f'no ensemble at {ens_path}\n  Copy it down:\n'
-                         f"    scp 'gaivi:REALM-VPCE-RL/data/vpce/"
-                         f"place_fields/{lib}.h5' data/vpce/place_fields/")
-    ens = VisualPlaceCellEnsemble.load(ens_path)
-    ens.set_clip(0.0)
-    paths = path_payload(f'{REPO}/data/vpce/mask_probe/{args.probe}', ens,
-                         args.top)
+    pj = args.paths_json or (f'{REPO}/data/vpce/alpha_study/'
+                             f'{args.arena}_path_activations.json')
+    if os.path.exists(pj):
+        print(f'  path responses from {os.path.basename(pj)}')
+        with open(pj) as fh:
+            pay = json.load(fh)
+        paths = dict(states=pay['states'], routes=pay['routes'])
+    else:
+        print('  path responses by replaying the probe\u2019s panoramas')
+        from realm_tools.place_cell_lib.place_cells import (
+            VisualPlaceCellEnsemble)
+        ens_path = f'{REPO}/data/vpce/place_fields/{lib}.h5'
+        if not os.path.exists(ens_path):
+            raise SystemExit(
+                f'no path activations at {pj} and no ensemble at '
+                f'{ens_path} to fall back with.\n  Copy one down:\n'
+                f"    scp 'gaivi:REALM-VPCE-RL/data/vpce/place_fields/"
+                f"{lib}.h5' data/vpce/place_fields/")
+        ens = VisualPlaceCellEnsemble.load(ens_path)
+        ens.set_clip(0.0)
+        paths = path_payload(f'{REPO}/data/vpce/mask_probe/{args.probe}',
+                             ens, args.top)
 
     xml_path = arena_xml(args.arena, REPO)
     if not os.path.isabs(xml_path):
