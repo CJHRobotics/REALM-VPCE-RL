@@ -122,6 +122,7 @@ from realm_tools.rl_lib.mask_saliency import (                # noqa: E402
     action_logits, perturb, reference_vector)
 from realm_tools.place_cell_lib.field_bank import (            # noqa: E402
     contains, lobes_of, per_cell, spread)
+from realm_tools.place_cell_lib.rules import DEFAULT_CFG       # noqa: E402
 from realm_tools.rl_lib.path_plots import (                  # noqa: E402
     env_from_xml, goal_from_xml)
 from realm_tools.simulation_lib.arena_paths import arena_xml  # noqa: E402
@@ -285,6 +286,70 @@ def robot_marker(ax, x, y, ms=12.0, zorder=12):
     ax.plot(x, y, '.', ms=1.8, color='limegreen', zorder=zorder + 0.1)
 
 
+def resolve_lobes(cfg, explicit, bank_rows):
+    """The ellipses panel B should draw, and where they came from.
+
+    TWO THINGS CAN BE WRONG WITH THE BANK'S ELLIPSE HERE, and both are
+    silent, which is why this returns its provenance along with the shapes.
+
+    THE CUT. A bank row's ellipse is fitted to `mask_from_grid`: the bins at
+    or above ACT_THRESH of that cell's own peak. The encoder clips at
+    `alpha * peak_response` -- the same peak, so when alpha equals
+    ACT_THRESH the two are the same cut and the bank's ellipse is exactly
+    the boundary of what the policy was handed. They are both 0.50 today,
+    so for an alpha-0.5 run the bank is right. For any other run it is not,
+    and nothing about the picture says so.
+
+    THE UNION. The `effective` preset fits with FIELD_UNIT 'cluster', one
+    row per cell, so a cell whose field lands on the floor in two pieces
+    gets ONE ellipse fitted to both at once. field_shape scales it so pi*a*b
+    equals the mask area, so the area is right and the shape is not: it
+    spans the gap and covers floor the cell is silent over.
+
+    The alpha sweep already measures the right thing, once per alpha, and
+    now writes it beside its sprites. Prefer it; fall back to the bank and
+    say which.
+    """
+    alpha = float(cfg.get('alpha', 0.0) or 0.0)
+    act = float(DEFAULT_CFG['ACT_THRESH'])
+    # The sweep names its output after the ENSEMBLE, not the bank, so look
+    # under that stem first and fall back to the bank's. Both resolve to the
+    # same thing when the pair was fitted together, which is the only way
+    # they are made -- but a run config that names only one must still work.
+    stems = []
+    for key, tail in (('ensemble', ''), ('bank', '_bank')):
+        if not cfg.get(key):
+            continue
+        st = os.path.splitext(os.path.basename(cfg[key]))[0]
+        if tail and st.endswith(tail):
+            st = st[:-len(tail)]
+        if st not in stems:
+            stems.append(st)
+    here = os.path.join(REPO, 'analysis', 'figures', 'alpha_sweep')
+    tried = ([explicit] if explicit
+             else [os.path.join(here, f'{st}_alpha_lobes.csv') for st in stems])
+    path = next((c for c in tried if os.path.exists(c)), None)
+
+    n_multi = int((bank_rows['n_components'] > 1).sum()) \
+        if 'n_components' in bank_rows else 0
+    why = (f'{n_multi} of {len(bank_rows)} cells have a field in pieces'
+           if n_multi else 'no cell has a field in pieces')
+    fell = (f'bank: one ellipse per cell at ACT_THRESH {act:g}, over the '
+            f'union of its lobes ({why})')
+
+    if path is None:
+        return bank_rows, fell, 'no lobe bank at ' + ' or '.join(tried)
+    lob = pd.read_csv(path)
+    hit = lob[np.isclose(lob['alpha'].to_numpy(dtype=float), alpha,
+                         atol=1e-6)].copy()
+    if hit.empty:
+        have = ', '.join(f'{a:g}' for a in sorted(lob['alpha'].unique()))
+        return bank_rows, fell, (f'lobe bank holds alphas {have}, and this '
+                                 f'run is alpha {alpha:g}')
+    return hit, (f'sweep: one ellipse per lobe, refitted to what the clip at '
+                 f'alpha {alpha:g} leaves'), None
+
+
 def field_panel(ax, env, xml_root, sub, values, st, cmap, label,
                 vmin=0.0, vmax=None):
     """Fitted ellipses shaded by `values`, over the robot's position.
@@ -392,8 +457,8 @@ def render_state(i, ctx, out, tight=True, heat_vmax=None):
     with the heading label and the panel counts, and an encoder handed
     frames of three different sizes either refuses them or rescales them.
     """
-    (probe, cfg, steps, cells, bank, bank_lobes, obs_all, env, xml_root,
-     model, args) = ctx
+    (probe, cfg, steps, cells, bank, bank_lobes, lobe_src, obs_all, env,
+     xml_root, model, args) = ctx
     st = steps.iloc[i]
     obs = obs_all[i]
     chosen = cells[(cells['start'] == st['start']) &
@@ -479,8 +544,23 @@ def render_state(i, ctx, out, tight=True, heat_vmax=None):
     # population total that changes from state to state; holding the bar at
     # [0, 1] makes the color mean the same thing in every frame, which an
     # absolute scale could not do across a trajectory.
+    #
+    # A STATE CAN BE ENTIRELY SILENT, and under a clip it regularly is: at
+    # alpha 0.5 eight of this run's ninety-two states leave no cell above
+    # its own threshold. Then peak is 0, and both lines below degenerate.
+    # `obs >= active_threshold * peak` becomes `obs >= 0`, true for every
+    # cell in the library, and `obs / peak` is 0/0, so every value is NaN
+    # and matplotlib draws it in the colormap's transparent `bad` colour:
+    # the panel filled with all 994 fields as unfilled black outlines, which
+    # reads as a rendering failure rather than as an empty observation.
+    #
+    # A cell with no response is active NOWHERE rather than everywhere.
+    # alpha_sweep.arena_facts guards the identical `0 >= 0` for the identical
+    # reason; this is the same guard, arrived at from the same picture.
     peak = float(obs.max())
-    loud = np.where(obs >= args.active_threshold * peak)[0]
+    silent = not (peak > 0.0)
+    loud = (np.empty(0, dtype=int) if silent
+            else np.where(obs >= args.active_threshold * peak)[0])
     if args.active_mode == 'field':
         hot = contains(bank_lobes, st['robot_x'], st['robot_y'],
                        args.field_inflate)
@@ -488,14 +568,30 @@ def render_state(i, ctx, out, tight=True, heat_vmax=None):
     else:
         hot = loud
         lo = args.active_threshold
+    # Both branches hand field_panel an explicit vmax, which is what keeps an
+    # empty `hot` safe -- its fallback is np.max(values), and that raises on
+    # an empty array. On a silent state the scale is arbitrary, so it is 1.
     if args.absolute_activation:
-        vals, vmin, vmax = obs[hot], lo * peak, peak
+        vals, vmin, vmax = obs[hot], lo * peak, 1.0 if silent else peak
         blabel = 'activation'
     else:
-        vals, vmin, vmax = obs[hot] / peak, lo, 1.0
+        # Divide by 1, not 0. In 'peak' mode `hot` is empty here so the
+        # division never runs, but 'field' mode picks its cells by position
+        # and would colour a real, genuinely-zero set entirely NaN.
+        vals, vmin, vmax = obs[hot] / (1.0 if silent else peak), lo, 1.0
         blabel = 'activation  (share of this state’s peak)'
     field_panel(axB, env, xml_root, *spread(bank_lobes, hot, vals), st,
                 plt.get_cmap('viridis'), blabel, vmin=vmin, vmax=vmax)
+
+    if silent:
+        axB.text(0.5, 0.5, 'every cell is silent here\n'
+                 '(no response above the clip at this state)',
+                 transform=axB.transAxes, fontsize=9, color='0.35',
+                 ha='center', va='center', zorder=6,
+                 # Over a plate: the arena's obstacles are drawn across the
+                 # middle of this panel and a bare label lands on top of one.
+                 bbox=dict(boxstyle='round,pad=0.45', facecolor='white',
+                           edgecolor='0.80', linewidth=0.8, alpha=0.92))
 
     # The loud cells this panel no longer selects, outlined so the gap
     # between the two criteria stays visible in the figure rather than
@@ -509,7 +605,7 @@ def render_state(i, ctx, out, tight=True, heat_vmax=None):
                                   angle=np.degrees(r['orientation_rad']),
                                   facecolor='none', edgecolor='0.30',
                                   lw=1.1, ls=(0, (3, 2)), zorder=4))
-        axB.text(0.5, -0.012,
+        axB.text(0.5, -0.060,
                  f'dashed: {len(far_loud)} cell(s) above '
                  f'{args.active_threshold:.0%} of the state’s peak '
                  f'that do not hold the robot',
@@ -520,6 +616,11 @@ def render_state(i, ctx, out, tight=True, heat_vmax=None):
                   else f'B   active fields  (above '
                        f'{args.active_threshold:.0%} of the state’s peak)',
                   fontsize=10)
+    # WHICH ELLIPSE, on the panel that draws it. A reader cannot tell a
+    # per-lobe fit at this run's alpha from the bank's union ellipse by
+    # looking, and the two answer different questions.
+    axB.text(0.0, -0.012, lobe_src, transform=axB.transAxes, fontsize=6.5,
+             color='0.45', ha='left', va='top')
 
     # --------------------------------------------------------------- C
     # RELATIVE BY DEFAULT, for the same reason as B. The strongest field's
@@ -604,6 +705,15 @@ def main():
                          'Selects panel B under --active-mode population, '
                          'and under field mode still picks the cells drawn '
                          'as dashed rings')
+    ap.add_argument('--lobes', default=None, metavar='CSV',
+                    help='per-lobe ellipses from analysis/alpha_sweep.py '
+                         '(alpha, cell_index, lobe_id and the five ellipse '
+                         'columns). Default: looked up beside the sweep\u2019s '
+                         'sprites from the bank\u2019s name, and the rows at '
+                         'this run\u2019s own alpha are used. Without it the '
+                         'bank\u2019s single ellipse per cell is drawn, which '
+                         'is measured at ACT_THRESH over the union of a '
+                         'cell\u2019s lobes')
     ap.add_argument('--absolute-activation', action='store_true',
                     help="color B by the raw share rather than by the "
                          "fraction of the state's peak; not frame-stable")
@@ -625,8 +735,15 @@ def main():
         cfg = json.load(f)
     steps = pd.read_csv(f'{probe}/mask_steps.csv')
     cells = pd.read_csv(f'{probe}/mask_cells.csv')
-    bank_lobes = pd.read_csv(os.path.join(REPO, cfg['bank']))
-    bank = per_cell(bank_lobes)
+    bank_rows = pd.read_csv(os.path.join(REPO, cfg['bank']))
+    bank = per_cell(bank_rows)
+    bank_lobes, lobe_src, why_not = resolve_lobes(cfg, args.lobes, bank_rows)
+    print(f'  ellipses: {lobe_src}')
+    if why_not:
+        # Loud, because the figure still draws and still looks finished.
+        print(f'  !! falling back to the bank -- {why_not}.\n'
+              f'     Rerun analysis/alpha_sweep.py for this library to get '
+              f'per-lobe ellipses at this run\u2019s alpha.')
     obs_all = np.load(f'{probe}/observations.npz')['observations']
 
     path = arena_xml(cfg['arena'], REPO)
@@ -639,8 +756,8 @@ def main():
         f"{REPO}/data/vpce/rl_runs/{cfg['run']}/model.zip", device='cpu',
         custom_objects={'lr_schedule': lambda _: 0.0,
                         'clip_range': lambda _: 0.0})
-    ctx = (probe, cfg, steps, cells, bank, bank_lobes, obs_all, env, xml_root,
-           model, args)
+    ctx = (probe, cfg, steps, cells, bank, bank_lobes, lobe_src, obs_all,
+           env, xml_root, model, args)
 
     if not args.all:
         on_start = steps[steps['start'] == args.start]

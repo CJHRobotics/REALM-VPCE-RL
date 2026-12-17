@@ -275,6 +275,10 @@ def draw_clipped(ax, m2d, G, lobes, alpha, gamma=0.5, fit_ellipse=False):
     ax.set_ylim(ext[2], ext[3])
     for s in ax.spines.values():
         s.set_visible(False)
+    # Handed back so the lobe export is the SAME geometry the sprite shows.
+    # Recomputing it beside this function would be four lines that silently
+    # stop matching the picture the first time either side is touched.
+    return ells
 
 
 def render_sprite(maps, G, bank, cells, out, alpha, tile_px, cols, gamma=0.5,
@@ -295,14 +299,16 @@ def render_sprite(maps, G, bank, cells, out, alpha, tile_px, cols, gamma=0.5,
     empty = bank.iloc[[]]
     for ax in axes.ravel():
         ax.axis('off')
+    drawn = {}
     for n, c in enumerate(cells):
         ax = axes[n // cols][n % cols]
         ax.axis('on')
-        draw_clipped(ax, maps[n], G, by_cell.get(int(c), empty), alpha,
-                     gamma=gamma, fit_ellipse=fit_ellipse)
+        drawn[int(c)] = draw_clipped(
+            ax, maps[n], G, by_cell.get(int(c), empty), alpha,
+            gamma=gamma, fit_ellipse=fit_ellipse)
     fig.savefig(out, dpi=dpi, transparent=True)
     plt.close(fig)
-    return rows
+    return rows, drawn
 
 
 # -------------------------------------------------------------------- cli
@@ -399,13 +405,18 @@ def main():
                            a_env=round(a_env, 2), a_eff=round(a_eff, 1),
                            spread=round(a_eff * LN2 / max(a_env, 1e-9), 1)))
 
-    frames, rows = [], 0
+    frames, rows, lobes_csv = [], 0, []
     for a in alphas:
         tag = f'{int(round(a * 1000)):03d}'
         sprite = f'{out_dir}/{name}_alpha{tag}_sprite.png'
-        rows = render_sprite(shown, G, bank, cells, sprite, a,
-                             args.tile_px, cols, gamma=args.gamma,
-                             fit_ellipse=args.fit_ellipse)
+        rows, drawn = render_sprite(shown, G, bank, cells, sprite, a,
+                                    args.tile_px, cols, gamma=args.gamma,
+                                    fit_ellipse=args.fit_ellipse)
+        for c in cells:
+            for j, (cx, cy, a_ax, b_ax, th) in enumerate(drawn[int(c)]):
+                lobes_csv.append((round(a, 4), int(c), j, round(cx, 4),
+                                  round(cy, 4), round(a_ax, 4),
+                                  round(b_ax, 4), round(th, 5)))
         env = arena_facts(allmaps, in_env, bin_area, a)
         cf = [clip_facts(shown[n], in_env, bin_area, a)
               for n in range(len(cells))]
@@ -426,12 +437,40 @@ def main():
     out = f'{out_dir}/{name}_alpha_facts.json'
     with open(out, 'w') as fh:
         json.dump(facts, fh, separators=(',', ':'))
+
+    # THE LOBES, as a bank any other figure can read. The sprites show one
+    # ellipse per region the clip leaves; the facts JSON records only how
+    # many there were (`nc`) and how lopsided (`cc`), not where. Anything
+    # else that wants to draw a cell's field at a given alpha -- the mask
+    # probe figure is the one that does -- then has nothing to draw from but
+    # the bank's single ellipse, which is fitted once at ACT_THRESH to the
+    # UNION of a cell's lobes. For the 5% of cells whose field is in pieces
+    # that ellipse spans the gaps, and for a run at any other alpha it is
+    # the wrong cut entirely.
+    #
+    # Columns are exactly what an ellipse needs plus the cell it belongs to,
+    # which is the shape field_bank.lobes_of/spread already expect, so a
+    # reader joins on cell_index and needs no other translation.
+    lobes_path = f'{out_dir}/{name}_alpha_lobes.csv'
+    pd.DataFrame(lobes_csv, columns=[
+        'alpha', 'cell_index', 'lobe_id', 'centroid_x', 'centroid_y',
+        'semi_major_m', 'semi_minor_m', 'orientation_rad',
+    ]).to_csv(lobes_path, index=False)
+    _nl = len(lobes_csv) / max(len(alphas), 1)
+    print(f'  lobes -> {lobes_path}  ({len(lobes_csv)} rows, '
+          f'{_nl:.0f} ellipses per alpha over {len(cells)} cells)', flush=True)
     total = sum(os.path.getsize(f'{out_dir}/{fr["sprite"]}') for fr in frames)
     print(f'  facts -> {out}', flush=True)
     print(f'  {len(frames)} sprites, {total/1e6:.0f} MB to copy', flush=True)
     print(f'\ncopy {len(alphas)} sprites + the json, then build the page:\n'
           f'  python analysis/alpha_viewer.py --facts '
           f'<dir>/{name}_alpha_facts.json', flush=True)
+    # The lobes travel separately: analysis/mask_state_figure.py looks for
+    # them beside the sprites and silently draws the bank's union ellipse
+    # when they are not there, so saying where they go belongs here.
+    print(f'\nand copy {name}_alpha_lobes.csv into '
+          f'analysis/figures/alpha_sweep/ so mask_state_figure.py draws one '
+          f'ellipse per lobe at the run\u2019s alpha', flush=True)
     return 0
 
 
