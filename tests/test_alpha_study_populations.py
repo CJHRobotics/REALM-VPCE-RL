@@ -253,6 +253,60 @@ def test_every_reader_uses_one_lidar_cap():
             f'sentinel {ch.LIDAR_SENTINEL}')
 
 
+def test_an_uncapped_scan_keeps_every_beam():
+    """No threshold means no sentinel in a closed arena: all of it is kept.
+
+    The arenas are 20 m across and the sensor reaches 40 m, so every beam
+    hits a surface. Under the 8 m cap this dataset loses most of its beams;
+    the contrast is the point of the test.
+    """
+    import h5py
+    import numpy as np
+    from realm_tools.place_cell_lib import channels as ch
+
+    n_loc, n_or, beams = 4, 8, 360
+    rng = np.random.default_rng(0)
+    with tempfile.TemporaryDirectory() as tmp:
+        p = os.path.join(tmp, 'd.h5')
+        with h5py.File(p, 'w') as f:
+            f['x'] = np.repeat(np.arange(n_loc, dtype=float), n_or)
+            f['y'] = np.repeat(np.arange(n_loc, dtype=float), n_or)
+            f['hog'] = rng.random((n_loc * n_or, 12), dtype=np.float32)
+            f['lidar'] = (2.0 + 17.0 * rng.random((n_loc, beams))
+                          ).astype(np.float32)
+        wide = ch.load_channel_blocks(p, verbose=False)[0]['lidar']
+        tight = ch.load_channel_blocks(p, lidar_max_range=8.0,
+                                       verbose=False)[0]['lidar']
+    kept = wide[:, :beams]
+    assert not np.isfinite(ch.LIDAR_MAX_RANGE), \
+        f'the cap is back on at {ch.LIDAR_MAX_RANGE}'
+    assert (kept == ch.LIDAR_SENTINEL).sum() == 0, 'uncapped still sentinelled'
+    lost = float((tight[:, :beams] == ch.LIDAR_SENTINEL).mean())
+    assert lost > 0.3, f'the 8 m cap only dropped {100*lost:.0f}% here'
+    return (f'every beam kept uncapped; an 8 m cap would drop '
+            f'{100*lost:.0f}% of them')
+
+
+def test_a_constant_mask_channel_moves_no_distance():
+    """Why the all-ones mask is waste and not a bug, for a lidar-only fit.
+
+    Uncapped in a closed arena the companion channel is all ones. Constant
+    dimensions cancel in every pairwise difference, so the agglomeration
+    sees exactly the geometry it would without them.
+    """
+    import numpy as np
+    from scipy.spatial.distance import pdist
+    from realm_tools.place_cell_lib.channels import mask_lidar
+
+    scan = 2.0 + 17.0 * np.random.default_rng(1).random((12, 360))
+    block = mask_lidar(scan)                      # uncapped by default
+    ranges, mask = block[:, :360], block[:, 360:]
+    assert np.unique(mask).tolist() == [1.0], f'mask not constant: {mask}'
+    moved = float(np.abs(pdist(block) - pdist(ranges)).max())
+    assert moved == 0.0, f'the constant mask moved a distance by {moved}'
+    return 'all-ones mask leaves every pairwise distance identical'
+
+
 def test_the_two_analysis_readers_do_not_restate_the_cap():
     """They take the default. A literal here is how the caps drift apart."""
     bad = []

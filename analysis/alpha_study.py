@@ -21,8 +21,8 @@ channel the agglomeration saw:
 
   place cells             hog + colour histogram, 34,336-d -- what the
                           camera sees
-  vector boundary cells   the 360-beam lidar scan, 720-d -- what the
-                          geometry is
+  vector boundary cells   the full 360-beam lidar scan, unthresholded,
+                          720-d -- what the geometry is
 
 Both are the SAME model: an RBF on a centroid in feature space, clipped at
 alpha times the cell's own peak. Only the space differs. So every view
@@ -97,7 +97,7 @@ POPULATIONS = (
          note='hog + colour histogram'),
     dict(key='vbc', suffix='lidar',  label='vector boundary cells',
          short='VBC', tint='#ffb445', dim='#6d5a38',
-         note='360-beam lidar scan'),
+         note='full 360-beam lidar scan'),
 )
 
 # Solid where the clip keeps the cell, a whisper where it does not. The

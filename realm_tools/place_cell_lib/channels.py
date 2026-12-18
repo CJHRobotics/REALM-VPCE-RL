@@ -18,19 +18,41 @@ on combinations. Two things differ from `load_selective_features`:
    width check downstream cannot see. The same argument the module makes
    about per-block scales applies with more force here.
 
-   Worth knowing what the cap does at 8 m in these arenas. The discs are
-   20 m across and the sensor reaches 40 m, so an uncapped scan would be
-   very close to a complete geometric readout of position — far more
-   informative than any camera channel, and correspondingly less like
-   bounded animal perception. The cap buys back the bound, at a cost:
-   anywhere further than 8 m from every surface, all 360 beams return the
-   sentinel and the mask is all zero, so those locations are identical to
-   the model. In a bare r = 10 m disc that is a 2 m-radius hole at the
-   centre; obstacles fill it in to the extent they stand in it.
+   IT IS NOW INFINITE: the full scan, nothing thresholded. Only a
+   non-finite beam — the sensor itself reporting no hit — becomes the
+   sentinel.
 
-   Raise it to `float('inf')` for the complete-geometry reading. It is one
-   number and everything follows it, but a library fitted under one value
-   cannot be read out under another — refit.
+   It was 8 m, on the argument that real range perception is bounded. The
+   cost of that bound was a hole: anywhere further than 8 m from every
+   surface, all 360 beams returned the sentinel and the mask was all zero,
+   so every such location was IDENTICAL to the model. In these r = 10 m
+   discs that is the middle of the arena — the one region a boundary cell
+   has the least to say about, made into a region it cannot distinguish at
+   all. Uncapped, every location gets a full scan and that hole closes.
+
+   Be clear about what the uncapped channel then is. A 360-degree
+   unbounded range scan in an arena 20 m across, with a sensor that
+   reaches 40 m, is very close to a complete geometric readout of
+   position — far more informative than any camera channel, and
+   correspondingly less like bounded animal perception. It still cannot
+   see a landmark panel, so it remains the landmark-null control, but a
+   lidar-versus-camera comparison is now a comparison against something
+   close to ground truth rather than against a second impoverished view.
+   Expect the boundary-cell library to be sharp and its floor coverage to
+   be near-complete; that is the channel, not the model.
+
+   ONE CONSEQUENCE FOR THE MASK CHANNEL. With no cap, in a closed arena
+   every beam hits something, so the companion binary channel is all ones
+   at every location. Constant dimensions contribute nothing to any
+   pairwise distance, so a lidar-only library is exactly unchanged by
+   them — the RMS scale and the solved sigma absorb the offset together.
+   They are 360 columns of nothing, though, and load_channel_blocks says
+   so when it sees them. In a COMBINED fit they would also dilute the
+   lidar block's share of the distance, since the RMS divisor counts them.
+
+   A library fitted under one cap cannot be read out under another — the
+   feature matrix comes out the right width and the wrong numbers. Change
+   this and refit.
 
 2. **Per-block scaling.** Channels have wildly different dimensionalities
    and magnitudes (hog 30240-d, lidar 720-d). Left raw, whichever block has
@@ -65,8 +87,8 @@ VISUAL_KEYS = ('hog', 'color_hist', 'spatial')
 # the maps, the route encode and the runtime observer must all use this
 # value, because a mismatch between any two of them is invisible to every
 # check downstream. Import it; do not restate it.
-LIDAR_MAX_RANGE = 8.0            # metres; float('inf') for the raw scan
-LIDAR_SENTINEL = -1.0            # what an out-of-range beam reads as
+LIDAR_MAX_RANGE = float('inf')   # no threshold: the full scan, every beam
+LIDAR_SENTINEL = -1.0            # what a beam with no reading reads as
 
 # Channel groupings run by the experiment. Each entry names the blocks
 # that get concatenated for that configuration.
@@ -176,16 +198,34 @@ def load_channel_blocks(data_path,
                 lidar = lidar.reshape(n_loc, n_orientations, -1)[:, lidar_heading_index, :]
             else:
                 raise ValueError(f'unexpected lidar shape {lidar.shape}')
+            fin = np.isfinite(lidar)
+            no_read = float((~fin).mean())
+            beyond = float((fin & (lidar > lidar_max_range)).mean())
+            masked = no_read + beyond
             if verbose:
-                fin = np.isfinite(lidar)
-                beyond = float((fin & (lidar > lidar_max_range)).mean())
-                print(f'  lidar: {100*(~fin).mean():.1f}% non-finite, '
-                      f'{100*beyond:.1f}% beyond {lidar_max_range} m '
-                      f'-> {100*(beyond + (~fin).mean()):.1f}% masked to {lidar_sentinel}')
+                cap = ('uncapped' if not np.isfinite(lidar_max_range)
+                       else f'capped at {lidar_max_range:g} m')
+                print(f'  lidar: {lidar.shape[1]} beams, {cap}; '
+                      f'{100*no_read:.1f}% no reading, '
+                      f'{100*beyond:.1f}% beyond range -> '
+                      f'{100*masked:.1f}% set to {lidar_sentinel}')
             blocks['lidar'] = mask_lidar(lidar,
                                          max_range=lidar_max_range,
                                          sentinel=lidar_sentinel,
                                          with_mask_channel=lidar_mask_channel)
+            # Uncapped in a closed arena, every beam hits something, so the
+            # companion mask is all ones. Said out loud because it is
+            # otherwise invisible: the block is twice the width it needs to
+            # be, which costs a lidar-only fit nothing (constant dimensions
+            # drop out of every pairwise distance) but dilutes the lidar
+            # share of the distance in a combined one, where the RMS
+            # divisor counts them.
+            if verbose and lidar_mask_channel and masked == 0.0:
+                print(f'         every beam returned a range, so the mask '
+                      f'channel is constant -- {lidar.shape[1]} of the '
+                      f'block\'s {blocks["lidar"].shape[1]} columns carry no '
+                      f'information. Harmless alone, dilutive combined; '
+                      f'pass lidar_mask_channel=False to drop them.')
 
     xy = np.stack([xs.reshape(n_loc, n_orientations)[:, 0],
                    ys.reshape(n_loc, n_orientations)[:, 0]], axis=1).astype(np.float32)
