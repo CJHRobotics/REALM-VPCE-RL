@@ -130,11 +130,17 @@ def main():
               f'median {int(np.median(n_on))} cells over the clip at '
               f'alpha 0.5, {sum(1 for v in n_on if v == 0)} with none')
 
+    # Named after the LIBRARY, not the arena. Two populations are measured
+    # over the same waypoints -- place cells from the camera, boundary
+    # cells from the lidar -- and an arena-named file would mean whichever
+    # ran second silently became both.
+    lib = os.path.splitext(os.path.basename(ens_path))[0]
     out = args.out or (f'{REPO}/data/vpce/alpha_study/'
-                       f'{args.arena}_path_activations.json')
+                       f'{lib}_path_activations.json')
     os.makedirs(os.path.dirname(out), exist_ok=True)
     with open(out, 'w') as fh:
-        json.dump(dict(arena=args.arena, n_cells=int(ens.n_cells),
+        json.dump(dict(arena=args.arena, lib=lib, n_cells=int(ens.n_cells),
+                       channels=list(ens.channels or ()),
                        states=states, routes=out_routes),
                   fh, separators=(',', ':'))
     print(f'  -> {out}  ({os.path.getsize(out)/1e6:.2f} MB)')

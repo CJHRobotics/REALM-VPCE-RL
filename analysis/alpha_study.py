@@ -15,6 +15,27 @@ same cut and the question is how they move together.
   path       a route the agent could walk, and at every step along it the
              response of all 994 cells against the bar each has to clear.
 
+TWO POPULATIONS. The same machinery is run over two libraries fitted from
+the same arena and the same positions, differing only in which feature
+channel the agglomeration saw:
+
+  place cells             hog + colour histogram, 34,336-d -- what the
+                          camera sees
+  vector boundary cells   the 360-beam lidar scan, 720-d -- what the
+                          geometry is
+
+Both are the SAME model: an RBF on a centroid in feature space, clipped at
+alpha times the cell's own peak. Only the space differs. So every view
+carries both, and the alpha slider moves them together -- the cells view
+switches between them, the floor and path views show them side by side,
+because the comparison at a fixed alpha is the point.
+
+A caveat on the name, since it is ours and not the literature's. A boundary
+vector cell in Lever/Burgess/Barry is tuned to a boundary at ONE preferred
+distance and allocentric direction. A cell here is tuned to the whole
+360-degree range signature at once, so it is a boundary *signature* cell;
+'vector' is aspirational. Nothing downstream depends on the name.
+
 WHAT THE BAR CHART IS PLOTTED IN, and why it makes the sweep free. A cell
 survives when `raw >= alpha * its own peak`, so dividing its response by
 its own peak puts every cell on one axis where the clip is a horizontal
@@ -60,6 +81,25 @@ from realm_tools.rl_lib.path_plots import env_from_xml          # noqa: E402
 from realm_tools.simulation_lib.arena_paths import arena_xml    # noqa: E402
 
 TOP_N = 60
+
+# The two populations, in the order they are drawn. `suffix` is the library
+# stem's channel part, which is also the only thing that differs between the
+# two fits; `tint` is the colour the population is drawn in wherever both
+# appear at once.
+#
+# The tints are the two series hues, far enough apart to survive deuter- and
+# protanopia: cyan reads as the camera population throughout the rest of this
+# page (it is the ellipse colour), so the lidar population takes the amber
+# that the binary view already uses for 'on'.
+POPULATIONS = (
+    dict(key='pc',  suffix='visual', label='place cells',
+         short='PC',  tint='#00e5ff', dim='#4a6b7a',
+         note='hog + colour histogram'),
+    dict(key='vbc', suffix='lidar',  label='vector boundary cells',
+         short='VBC', tint='#ffb445', dim='#6d5a38',
+         note='360-beam lidar scan'),
+)
+
 # Solid where the clip keeps the cell, a whisper where it does not. The
 # whisper is not decoration: a binary panel with nothing outside the region
 # gives no sense of how much of the arena the region is a part of.
@@ -188,13 +228,146 @@ def path_payload(probe, ens, top_n):
                         for k, v in sorted(routes.items())])
 
 
+def shared_alphas(pops):
+    """The one alpha grid all populations were swept over.
+
+    One slider drives every view, so two libraries swept over different
+    alphas cannot share a page: frame 7 would be a different clip in each
+    and the floor panels beside one another would be lying. Caught here
+    rather than at a confusing figure.
+
+    Consumes each population's own `alphas` key and returns the grid.
+    """
+    grids = {tuple(p.pop('alphas')) for p in pops}
+    if len(grids) > 1:
+        raise SystemExit(
+            'these libraries were swept over different alphas, so one '
+            'slider cannot drive them:\n  '
+            + '\n  '.join(f'{p["lib"]}' for p in pops)
+            + '\nRe-run alpha_sweep.py for each with the same --alphas.')
+    return list(grids.pop()) if grids else []
+
+
+def population_paths(spec, args, lib):
+    """The route responses for one population, or None if there are none.
+
+    Named after the LIBRARY rather than the arena, because two populations
+    are measured over the same waypoints and an arena-named file would mean
+    whichever ran second became both. The arena-named file is still read for
+    the camera population, since that is what runs before this change wrote
+    the library name.
+    """
+    bank = lib[:-len('_heldout')] if lib.endswith('_heldout') else lib
+    study = f'{REPO}/data/vpce/alpha_study'
+    cands = [args.paths_json] if (args.paths_json
+                                  and spec['key'] == 'pc') else []
+    cands.append(f'{study}/{bank}_path_activations.json')
+    if spec['key'] == 'pc':
+        cands.append(f'{study}/{args.arena}_path_activations.json')
+    pj = next((c for c in cands if c and os.path.exists(c)), None)
+    if pj is not None:
+        print(f'  path responses from {os.path.basename(pj)}')
+        with open(pj) as fh:
+            pay = json.load(fh)
+        return dict(states=pay['states'], routes=pay['routes'])
+
+    # The fallback re-encodes the probe run's saved panorama strips, which
+    # are camera frames. A lidar library cannot be replayed from them --
+    # the probe stored no scans -- so that population simply has no path
+    # view rather than a fabricated one.
+    if spec['suffix'] == 'lidar':
+        print('  no path activations, and the probe run saved no lidar '
+              'scans to replay \u2014 no path view for this population')
+        return None
+
+    print('  path responses by replaying the probe\u2019s panoramas')
+    from realm_tools.place_cell_lib.place_cells import VisualPlaceCellEnsemble
+    ens_path = f'{REPO}/data/vpce/place_fields/{bank}.h5'
+    if not os.path.exists(ens_path):
+        raise SystemExit(
+            f'no path activations at {cands[-1]} and no ensemble at '
+            f'{ens_path} to fall back with.\n  Copy one down:\n'
+            f"    scp 'gaivi:REALM-VPCE-RL/data/vpce/place_fields/"
+            f"{bank}.h5' data/vpce/place_fields/")
+    ens = VisualPlaceCellEnsemble.load(ens_path)
+    ens.set_clip(0.0)
+    return path_payload(f'{REPO}/data/vpce/mask_probe/{args.probe}',
+                        ens, args.top)
+
+
+def build_population(spec, args, swept, override):
+    """One population's three views, or None if it was never swept.
+
+    A missing library is not an error: the lidar fit is new, and the page
+    has to keep building from a camera-only sweep until that fit has run.
+    An override that misses IS an error -- it was asked for by name.
+    """
+    # Most specific first: the held-out sweep of the eff15 library is what
+    # this study is for. The last two are fit_place_fields' OWN default
+    # name, so a library fitted without --out is still found rather than
+    # silently reported as absent.
+    cands = ([override] if override
+             else [f'{args.arena}_{spec["suffix"]}_eff15_heldout',
+                   f'{args.arena}_{spec["suffix"]}_eff15',
+                   f'{args.arena}_{spec["suffix"]}_heldout',
+                   f'{args.arena}_{spec["suffix"]}'])
+    lib = next((c for c in cands
+                if os.path.exists(f'{swept}/{c}_alpha_facts.json')), None)
+    if lib is None:
+        if override:
+            raise SystemExit(
+                f'no sweep facts at {swept}/{override}_alpha_facts.json')
+        print(f'{spec["label"]}: not swept, skipping '
+              f'(no {", ".join(c + "_alpha_facts.json" for c in cands)})')
+        return None
+
+    with open(f'{swept}/{lib}_alpha_facts.json') as fh:
+        facts = json.load(fh)
+    alphas = [fr['alpha'] for fr in facts['frames']]
+    print(f'{spec["label"]} \u2014 {lib}: {facts["n_cells"]} cells, '
+          f'alphas {alphas[0]:g}..{alphas[-1]:g}')
+
+    print('  binary sheets from the sprites\u2019 own clip mask')
+    binaries = []
+    for fr in facts['frames']:
+        src = f'{swept}/{fr["sprite"]}'
+        dst = src.replace('_sprite.png', '_binary.png')
+        if not os.path.exists(dst) or (os.path.getmtime(dst)
+                                       < os.path.getmtime(src)):
+            n = binary_sprite(src, dst)
+            print(f'    alpha {fr["alpha"]:.2f}  {n/1e6:5.2f} MB', flush=True)
+        binaries.append(os.path.basename(dst))
+
+    print('  floor panels')
+    cov = coverage_payload(f'{swept}/{lib}_alpha_coverage.npz')
+
+    return dict(alphas=alphas, lib=lib, n_cells=facts['n_cells'],
+                key=spec['key'], label=spec['label'], short=spec['short'],
+                tint=spec['tint'], dim=spec['dim'], note=spec['note'],
+                grid=dict(cols=facts['cols'], rows=facts['rows'],
+                          tile=facts['tile_px'],
+                          cells=[c['cell'] for c in facts['cells']],
+                          static=facts['cells'],
+                          activity=[fr['sprite'] for fr in facts['frames']],
+                          binary=binaries),
+                cover=cov,
+                paths=population_paths(spec, args, lib))
+
+
 def main():
     ap = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--arena', default='circ_lm10_r10_o10_tex')
     ap.add_argument('--lib', default=None,
-                    help='library stem; default <arena>_visual_eff15')
+                    help='place-cell library stem; default is whichever of '
+                         '<arena>_visual_eff15_heldout and '
+                         '<arena>_visual_eff15 has been swept')
+    ap.add_argument('--vbc-lib', default=None,
+                    help='vector-boundary-cell library stem; default is '
+                         'whichever of <arena>_lidar_eff15_heldout and '
+                         '<arena>_lidar_eff15 has been swept. Absent, the '
+                         'page builds with the place cells alone')
     ap.add_argument('--demo', action='store_true',
                     help='build from the data already on this machine')
     ap.add_argument('--probe', default='circ_lm10_r10_o10_tex_ppo_s0_a50_vgl',
@@ -209,53 +382,18 @@ def main():
     ap.add_argument('--out', default=None)
     args = ap.parse_args()
 
-    lib = args.lib or f'{args.arena}_visual_eff15'
     swept = f'{REPO}/analysis/figures/alpha_sweep'
-    facts_path = f'{swept}/{lib}_alpha_facts.json'
-    if not os.path.exists(facts_path):
-        raise SystemExit(f'no sweep facts at {facts_path}')
-    with open(facts_path) as fh:
-        facts = json.load(fh)
-    alphas = [fr['alpha'] for fr in facts['frames']]
-
-    print(f'{lib}: {facts["n_cells"]} cells, alphas '
-          f'{alphas[0]:g}..{alphas[-1]:g}')
-    print('  binary sheets from the sprites’ own clip mask')
-    binaries = []
-    for fr in facts['frames']:
-        src = f'{swept}/{fr["sprite"]}'
-        dst = src.replace('_sprite.png', '_binary.png')
-        if not os.path.exists(dst) or (os.path.getmtime(dst)
-                                       < os.path.getmtime(src)):
-            n = binary_sprite(src, dst)
-            print(f'    alpha {fr["alpha"]:.2f}  {n/1e6:5.2f} MB', flush=True)
-        binaries.append(os.path.basename(dst))
-
-    print('  floor panels')
-    cov = coverage_payload(f'{swept}/{lib}_alpha_coverage.npz')
-
-    pj = args.paths_json or (f'{REPO}/data/vpce/alpha_study/'
-                             f'{args.arena}_path_activations.json')
-    if os.path.exists(pj):
-        print(f'  path responses from {os.path.basename(pj)}')
-        with open(pj) as fh:
-            pay = json.load(fh)
-        paths = dict(states=pay['states'], routes=pay['routes'])
-    else:
-        print('  path responses by replaying the probe\u2019s panoramas')
-        from realm_tools.place_cell_lib.place_cells import (
-            VisualPlaceCellEnsemble)
-        ens_path = f'{REPO}/data/vpce/place_fields/{lib}.h5'
-        if not os.path.exists(ens_path):
-            raise SystemExit(
-                f'no path activations at {pj} and no ensemble at '
-                f'{ens_path} to fall back with.\n  Copy one down:\n'
-                f"    scp 'gaivi:REALM-VPCE-RL/data/vpce/place_fields/"
-                f"{lib}.h5' data/vpce/place_fields/")
-        ens = VisualPlaceCellEnsemble.load(ens_path)
-        ens.set_clip(0.0)
-        paths = path_payload(f'{REPO}/data/vpce/mask_probe/{args.probe}',
-                             ens, args.top)
+    overrides = {'pc': args.lib, 'vbc': args.vbc_lib}
+    pops = [p for p in (build_population(spec, args, swept,
+                                         overrides[spec['key']])
+                        for spec in POPULATIONS) if p is not None]
+    alphas = shared_alphas(pops)
+    if not pops:
+        raise SystemExit(
+            'no sweep facts for any population. Run alpha_sweep.py first; '
+            f'looked under {swept} for\n  '
+            + '\n  '.join(f'{args.arena}_{s["suffix"]}_eff15*_alpha_facts.json'
+                          for s in POPULATIONS))
 
     xml_path = arena_xml(args.arena, REPO)
     if not os.path.isabs(xml_path):
@@ -272,21 +410,17 @@ def main():
             env['planned'] = json.load(fh)['routes']
 
     out = args.out or f'{swept}/alpha_study.html'
-    data = dict(arena=args.arena, lib=lib, n_cells=facts['n_cells'],
-                alphas=alphas, demo=bool(args.demo),
-                grid=dict(cols=facts['cols'], rows=facts['rows'],
-                          tile=facts['tile_px'],
-                          cells=[c['cell'] for c in facts['cells']],
-                          static=facts['cells'],
-                          activity=[fr['sprite'] for fr in facts['frames']],
-                          binary=binaries),
-                cover=cov, paths=paths, env=env)
+    data = dict(arena=args.arena, alphas=alphas, demo=bool(args.demo),
+                pops=pops, env=env)
     with open(out, 'w') as fh:
         fh.write(TEMPLATE
                  .replace('__TITLE__', f'{args.arena} — alpha study')
                  .replace('__DATA__', json.dumps(data, separators=(',', ':'))))
     print(f'\n  -> {out}  ({os.path.getsize(out)/1e6:.1f} MB, sprites '
           f'alongside)')
+    for p in pops:
+        print(f'     {p["label"]:22s} {p["n_cells"]:4d} cells  {p["lib"]}'
+              + ('' if p['paths'] else '   (no path view)'))
     return 0
 
 
@@ -319,9 +453,16 @@ TEMPLATE = """<!DOCTYPE html>
  .t .im { width:100%; aspect-ratio:1; background-repeat:no-repeat;
           background-image:var(--sheet); background-size:var(--sheetsize); }
  .t .n { text-align:center; font-size:10px; color:#8a8a8a; padding:1px 0 2px; }
- #cov { display:flex; gap:18px; padding:14px; align-items:flex-start;
+ #cov { display:flex; gap:26px; padding:14px; align-items:flex-start;
         flex-wrap:wrap; }
- #cov img { width:min(460px,46vw); background:#fff; border-radius:6px; }
+ .covpop { display:flex; gap:14px; align-items:flex-start; }
+ .covpop img { width:min(400px,38vw); background:#fff; border-radius:6px; }
+ .ph { font-weight:600; margin-bottom:5px; display:flex; gap:7px;
+       align-items:baseline; }
+ .ph .sw { width:9px; height:9px; border-radius:2px; flex:0 0 auto; }
+ .ph .sub { font-weight:400; color:#8a8a8a; font-size:11.5px; }
+ .nodata { color:#8a7a5a; background:#2a2416; border:1px solid #4a3f22;
+           border-radius:5px; padding:9px 11px; max-width:460px; }
  table { border-collapse:collapse; font-variant-numeric:tabular-nums; }
  td { padding:3px 14px 3px 0; border-bottom:1px solid #262626; }
  td.k { color:#9a9a9a; } td.v { text-align:right; color:#eee; font-weight:600; }
@@ -335,8 +476,10 @@ TEMPLATE = """<!DOCTYPE html>
  #tip { position:fixed; pointer-events:none; background:#0b0b0bf2; color:#eee;
         border:1px solid #444; border-radius:5px; padding:7px 9px;
         font-size:12px; display:none; z-index:30; }
+ /* The sheet is set INLINE here, not from --sheet: the path view shows two
+    populations at once and the tooltip has to show whichever bar is under
+    the cursor, which the one shared variable cannot say. */
  #tip .hm { width:150px; height:150px; background-repeat:no-repeat;
-            background-image:var(--sheet); background-size:var(--sheetsize);
             border-radius:3px; background-color:#000; margin-bottom:5px; }
  #tip pre { margin:0; font:12px ui-monospace,monospace; color:#cfcfcf; }
  footer { color:#6a6a6a; padding:4px 14px 20px; font-size:12px; }
@@ -348,7 +491,9 @@ TEMPLATE = """<!DOCTYPE html>
         <button class="tab" data-v="p">path</button></span>
   <span><label>&alpha;</label> <input id="a" type="range" min="0" max="0"
         step="1"> <span id="av"></span></span>
-  <span id="gonly"><label>show</label>
+  <span id="gonly"><label>population</label>
+    <select id="pop"></select>
+    <label>show</label>
     <select id="mode">
       <option value="activity">activity level</option>
       <option value="binary">active region (activity &ge; &alpha;&middot;peak)</option>
@@ -364,10 +509,7 @@ TEMPLATE = """<!DOCTYPE html>
 
 <div id="g" class="view on"><div id="grid"></div></div>
 
-<div id="c" class="view"><div id="cov">
-  <img id="covimg" alt="">
-  <div><table id="covtab"></table></div>
-</div></div>
+<div id="c" class="view"><div id="cov"></div></div>
 
 <div id="p" class="view"><div id="pwrap">
   <div id="pmap"></div><div id="pbars"></div>
@@ -377,27 +519,49 @@ TEMPLATE = """<!DOCTYPE html>
 <div id="tip"><div class="hm"></div><pre></pre></div>
 <script>
 const D = __DATA__;
-let ai = D.alphas.length - 1, mode = 'activity', view = 'g', ri = 0, wi = 0;
-const G = D.grid, EN = D.env;
-const tileOf = {};                       // cell id -> slot in the sheet
-G.cells.forEach((c, i) => { tileOf[c] = i; });
+const POPS = D.pops, EN = D.env;
+let ai = D.alphas.length - 1, mode = 'activity', view = 'g',
+    pi = 0, ri = 0, wi = 0;
 
-function sheet() {
-  const f = (mode === 'binary' ? G.binary : G.activity)[ai];
-  document.documentElement.style.setProperty('--sheet', 'url("' + f + '")');
-  document.documentElement.style.setProperty(
-    '--sheetsize', (G.cols * 100) + '% ' + (G.rows * 100) + '%');
+// cell id -> slot in that population's sheet. Kept per population: the two
+// libraries number their cells from zero independently, so cell 7 is a
+// different cell in each and one shared table would cross them.
+POPS.forEach(Q => {
+  Q.tileOf = {};
+  Q.grid.cells.forEach((c, i) => { Q.tileOf[c] = i; });
+});
+const WITH_PATHS = POPS.filter(Q => Q.paths);
+const cur = () => POPS[pi];              // the population the cells view shows
+
+function sheetUrl(Q) {
+  return 'url("' + (mode === 'binary' ? Q.grid.binary : Q.grid.activity)[ai]
+       + '")';
 }
-function pos(i) {                        // background-position for slot i
-  const cx = i % G.cols, cy = Math.floor(i / G.cols);
-  return (G.cols > 1 ? cx * 100 / (G.cols - 1) : 0) + '% '
-       + (G.rows > 1 ? cy * 100 / (G.rows - 1) : 0) + '%';
+function sheetSize(Q) {
+  return (Q.grid.cols * 100) + '% ' + (Q.grid.rows * 100) + '%';
+}
+function sheet() {
+  document.documentElement.style.setProperty('--sheet', sheetUrl(cur()));
+  document.documentElement.style.setProperty('--sheetsize', sheetSize(cur()));
+}
+function pos(Q, i) {                     // background-position for slot i
+  const cx = i % Q.grid.cols, cy = Math.floor(i / Q.grid.cols);
+  return (Q.grid.cols > 1 ? cx * 100 / (Q.grid.cols - 1) : 0) + '% '
+       + (Q.grid.rows > 1 ? cy * 100 / (Q.grid.rows - 1) : 0) + '%';
 }
 function buildGrid() {
-  document.getElementById('grid').innerHTML = G.static.map((s, i) =>
-    '<div class="t"><div class="im" style="background-position:' + pos(i)
+  const Q = cur();
+  document.documentElement.style.setProperty('--tile',
+    document.getElementById('zoom').value + 'px');
+  document.getElementById('grid').innerHTML = Q.grid.static.map((s, i) =>
+    '<div class="t"><div class="im" style="background-position:' + pos(Q, i)
     + '"></div><div class="n">' + s.cell + ' &middot; S' + s.scale
     + '</div></div>').join('');
+}
+function head(Q, sub) {
+  return '<div class="ph"><span class="sw" style="background:' + Q.tint
+    + '"></span>' + Q.label + '<span class="sub">' + Q.n_cells + ' cells &middot; '
+    + Q.note + (sub ? ' &middot; ' + sub : '') + '</span></div>';
 }
 
 function arenaSVG(w, pts, here) {
@@ -422,37 +586,35 @@ function arenaSVG(w, pts, here) {
 }
 
 function drawCover() {
-  const s = D.cover.stats[ai];
-  document.getElementById('covimg').src = D.cover.panels[ai];
-  document.getElementById('covtab').innerHTML = [
-    ['median cells', s.med], ['mean cells', s.mean],
-    ['most at a point', s.mx],
-    ['dead area', s.dead_m2.toFixed(2) + ' m&sup2;'],
-    ['dead bins', s.dead_bins],
-    ['dead, share of sampled', s.dead_pct.toFixed(2) + ' %'],
-    ['sampled floor', D.cover.sampled_m2 + ' m&sup2;'],
-    ['never sampled', D.cover.unsampled_m2 + ' m&sup2;'],
-  ].map(r => '<tr><td class="k">' + r[0] + '</td><td class="v">' + r[1]
-       + '</td></tr>').join('');
+  // Both populations at once, not one at a time: the whole question is how
+  // much floor each reaches at the SAME alpha, and a switch would make that
+  // a memory test. Each keeps its own colour scale -- the counts are not
+  // commensurate when the libraries differ in size.
+  document.getElementById('cov').innerHTML = POPS.map(Q => {
+    const s = Q.cover.stats[ai];
+    const rows = [
+      ['median cells', s.med], ['mean cells', s.mean],
+      ['most at a point', s.mx],
+      ['dead area', s.dead_m2.toFixed(2) + ' m&sup2;'],
+      ['dead bins', s.dead_bins],
+      ['dead, share of sampled', s.dead_pct.toFixed(2) + ' %'],
+      ['sampled floor', Q.cover.sampled_m2 + ' m&sup2;'],
+      ['never sampled', Q.cover.unsampled_m2 + ' m&sup2;'],
+    ].map(r => '<tr><td class="k">' + r[0] + '</td><td class="v">' + r[1]
+         + '</td></tr>').join('');
+    return '<div><' + 'div>' + head(Q, 'up to ' + Q.cover.top + ' at a point')
+      + '</div><div class="covpop"><img src="' + Q.cover.panels[ai]
+      + '" alt=""><div><table>' + rows + '</table></div></div></div>';
+  }).join('');
 }
 
-function drawPath() {
-  const rt = D.paths.routes[ri], ids = rt.states;
-  wi = Math.min(wi, ids.length - 1);
-  const s = D.paths.states[ids[wi]], al = D.alphas[ai];
-  document.getElementById('w').max = String(ids.length - 1);
-  document.getElementById('w').value = String(wi);
-  document.getElementById('wv').textContent = (wi + 1) + ' / ' + ids.length;
-  const pts = ids.map(i => [D.paths.states[i].x, D.paths.states[i].y]);
-  const over = s.share.filter(v => v >= al).length;
-  document.getElementById('pmap').innerHTML = arenaSVG(300, pts, [s.x, s.y])
-    + '<div style="color:#9a9a9a;margin-top:6px">at (' + s.x + ', ' + s.y
-    + ')<br><span style="color:' + (over ? '#00e5ff' : '#ff8a76')
-    + ';font-size:19px;font-weight:600">' + over + '</span> of ' + D.n_cells
-    + ' cells clear the clip<br>best cell reaches '
-    + s.share[0].toFixed(3) + ' of its own peak</div>';
+function stateAt(Q, r, w) {              // this population's row, or null
+  const rt = Q.paths.routes[r];
+  if (!rt || !rt.states.length) return null;
+  return Q.paths.states[rt.states[Math.min(w, rt.states.length - 1)]] || null;
+}
 
-  const W = Math.max(420, Math.min(1100, window.innerWidth - 380)), H = 300;
+function barsSVG(Q, s, al, W, H) {
   const L = 46, Rm = 10, T = 10, B = 26, n = s.cells.length;
   const bw = (W - L - Rm) / n, hi = Math.max(1.02, s.share[0] * 1.08);
   const y = v => T + (H - T - B) * (1 - v / hi);
@@ -466,8 +628,8 @@ function drawPath() {
   for (let i = 0; i < n; i++)
     g += '<rect x="' + (L + i * bw) + '" y="' + y(s.share[i]) + '" width="'
       + Math.max(1, bw - 1) + '" height="' + Math.max(0, y(0) - y(s.share[i]))
-      + '" fill="' + (s.share[i] >= al ? '#00e5ff' : '#4a6b7a')
-      + '" data-i="' + i + '"/>';
+      + '" fill="' + (s.share[i] >= al ? Q.tint : Q.dim)
+      + '" data-i="' + i + '" data-p="' + Q.key + '"/>';
   g += '<line class="thr" x1="' + L + '" x2="' + (W - Rm) + '" y1="' + y(al)
     + '" y2="' + y(al) + '"/><text x="' + (W - Rm - 3) + '" y="' + (y(al) - 5)
     + '" text-anchor="end" fill="#ff8a76" font-size="11" font-weight="600">'
@@ -475,25 +637,82 @@ function drawPath() {
   g += '<text class="ax" x="' + L + '" y="' + (H - 8)
     + '">strongest cell</text><text class="ax" x="' + (W - Rm) + '" y="'
     + (H - 8) + '" text-anchor="end">' + n + 'th</text>';
+  return '<svg width="' + W + '" height="' + H + '">' + g + '</svg>';
+}
+
+function drawPath() {
+  const spine = WITH_PATHS[0];
+  if (!spine) {
+    document.getElementById('pmap').innerHTML = '';
+    document.getElementById('pbars').innerHTML =
+      '<div class="nodata">No path activations for any population. Run '
+      + 'analysis/path_activations.py over the rendered waypoints.</div>';
+    return;
+  }
+  const rt = spine.paths.routes[ri], ids = rt.states, al = D.alphas[ai];
+  wi = Math.min(wi, ids.length - 1);
+  document.getElementById('w').max = String(ids.length - 1);
+  document.getElementById('w').value = String(wi);
+  document.getElementById('wv').textContent = (wi + 1) + ' / ' + ids.length;
+
+  const pts = ids.map(i => [spine.paths.states[i].x, spine.paths.states[i].y]);
+  const hs = stateAt(spine, ri, wi);
+  // One count per population, under the one map: the location is shared, so
+  // drawing it twice would say the two were measured at different places.
+  const tally = POPS.map(Q => {
+    if (!Q.paths) return '<div style="color:#6a6a6a">' + Q.label
+      + ' &mdash; no path data</div>';
+    const s = stateAt(Q, ri, wi);
+    if (!s) return '<div style="color:#6a6a6a">' + Q.label
+      + ' &mdash; no row here</div>';
+    const over = s.share.filter(v => v >= al).length;
+    return '<div style="margin-top:7px"><span style="color:'
+      + (over ? Q.tint : '#ff8a76') + ';font-size:19px;font-weight:600">'
+      + over + '</span> of ' + Q.n_cells + ' ' + Q.label
+      + ' clear the clip<br><span style="color:#7a7a7a">best reaches '
+      + s.share[0].toFixed(3) + ' of its own peak</span></div>';
+  }).join('');
+  document.getElementById('pmap').innerHTML =
+    arenaSVG(300, pts, hs ? [hs.x, hs.y] : null)
+    + '<div style="color:#9a9a9a;margin-top:6px">at ('
+    + (hs ? hs.x + ', ' + hs.y : '?') + ')' + tally + '</div>';
+
+  const W = Math.max(420, Math.min(1100, window.innerWidth - 380));
+  const H = WITH_PATHS.length > 1 ? 232 : 300;
   document.getElementById('pbars').innerHTML =
-    '<div style="color:#9a9a9a;margin-bottom:4px">response as a share of '
-    + 'each cell\\u2019s own peak &mdash; the clip is the line at &alpha;</div>'
-    + '<svg width="' + W + '" height="' + H + '">' + g + '</svg>';
+    '<div style="color:#9a9a9a;margin-bottom:8px">response as a share of '
+    + 'each cell\\u2019s own peak &mdash; the clip is the line at &alpha;. '
+    + 'The bars do not move with &alpha;; only the line does.</div>'
+    + POPS.map(Q => {
+        const s = Q.paths ? stateAt(Q, ri, wi) : null;
+        return '<div style="margin-bottom:14px">' + head(Q, '') + (s
+          ? barsSVG(Q, s, al, W, H)
+          : '<div class="nodata">No waypoint responses for this population'
+            + (Q.note.indexOf('lidar') >= 0
+               ? ' \\u2014 run path_activations.py with the lidar library.'
+               : '.') + '</div>') + '</div>';
+      }).join('');
 
   const tip = document.getElementById('tip');
   document.querySelectorAll('#pbars rect').forEach(r => {
     r.onmousemove = e => {
-      const i = +r.dataset.i, c = s.cells[i], slot = tileOf[c];
+      // Which population's chart this bar belongs to -- the tooltip's map
+      // has to come from that library's sheet, not the cells view's.
+      const Q = POPS.find(q => q.key === r.dataset.p);
+      const s = stateAt(Q, ri, wi);
+      const i = +r.dataset.i, c = s.cells[i], slot = Q.tileOf[c];
       tip.style.display = 'block';
       tip.style.left = Math.min(e.clientX + 16, window.innerWidth - 185) + 'px';
-      tip.style.top = Math.min(e.clientY + 16, window.innerHeight - 250) + 'px';
-      // The hover map is a tile of the SAME sheet the cells view is
-      // showing, at this alpha and in this mode: no second copy of the
-      // picture, and it cannot fall out of step with the slider.
-      tip.querySelector('.hm').style.backgroundPosition =
-        slot === undefined ? '' : pos(slot);
+      tip.style.top = Math.min(e.clientY + 16, window.innerHeight - 270) + 'px';
+      // The hover map is a tile of the SAME sheet the cells view draws for
+      // this population, at this alpha and in this mode: no second copy of
+      // the picture, and it cannot fall out of step with the slider.
+      const hm = tip.querySelector('.hm');
+      hm.style.backgroundImage = slot === undefined ? 'none' : sheetUrl(Q);
+      hm.style.backgroundSize = sheetSize(Q);
+      hm.style.backgroundPosition = slot === undefined ? '' : pos(Q, slot);
       tip.querySelector('pre').textContent =
-        'cell ' + c + (slot === undefined ? '  (not drawn)' : '')
+        Q.short + ' cell ' + c + (slot === undefined ? '  (not drawn)' : '')
         + '\\nresponse   ' + s.raw[i].toFixed(5)
         + '\\nits peak   ' + s.peak[i].toFixed(5)
         + '\\nshare      ' + s.share[i].toFixed(3)
@@ -506,17 +725,21 @@ function drawPath() {
 
 function draw() {
   document.getElementById('av').textContent = D.alphas[ai].toFixed(2);
-  document.getElementById('hd').textContent = D.arena + '  ·  ' + D.n_cells
-    + ' cells';
+  document.getElementById('hd').textContent = D.arena + '  ·  '
+    + POPS.map(Q => Q.n_cells + ' ' + Q.short).join(' + ');
   sheet();
   if (view === 'c') drawCover();
   if (view === 'p') drawPath();
   document.getElementById('ft').textContent =
-    view === 'g' ? 'Each tile is one cell. The ellipse is refitted to what '
-      + 'the clip at this alpha leaves, in both modes.'
+    view === 'g' ? 'Each tile is one ' + cur().label.replace(/s$/, '')
+      + '. The ellipse is refitted to what the clip at this alpha leaves, '
+      + 'in both modes.'
     : view === 'c' ? 'Counted over the sampled floor; the wall margin and '
-      + 'the obstacles are excluded rather than counted as dead.'
-    : 'Hover a bar for that cell\\u2019s own map at this alpha.';
+      + 'the obstacles are excluded rather than counted as dead. Each '
+      + 'population has its own colour scale \\u2014 the counts are not '
+      + 'commensurate when the libraries differ in size.'
+    : 'Both populations at the same waypoint. Hover a bar for that '
+      + 'cell\\u2019s own map at this alpha.';
 }
 
 document.querySelectorAll('.tab').forEach(b => {
@@ -539,8 +762,15 @@ sl.oninput = e => { ai = +e.target.value; draw(); };
 document.getElementById('mode').onchange = e => { mode = e.target.value; draw(); };
 document.getElementById('zoom').oninput = e =>
   document.documentElement.style.setProperty('--tile', e.target.value + 'px');
+const ps = document.getElementById('pop');
+ps.innerHTML = POPS.map((Q, i) =>
+  '<option value="' + i + '">' + Q.label + ' (' + Q.n_cells + ')'
+  + '</option>').join('');
+ps.onchange = e => { pi = +e.target.value; buildGrid(); draw(); };
+if (POPS.length < 2) ps.parentElement.querySelector('label').style.display =
+  ps.style.display = 'none';
 const rs = document.getElementById('route');
-rs.innerHTML = D.paths.routes.map((r, i) =>
+rs.innerHTML = (WITH_PATHS[0] ? WITH_PATHS[0].paths.routes : []).map((r, i) =>
   '<option value="' + i + '">' + r.name + '</option>').join('');
 rs.onchange = e => { ri = +e.target.value; wi = 0; draw(); };
 document.getElementById('w').oninput = e => { wi = +e.target.value; draw(); };
