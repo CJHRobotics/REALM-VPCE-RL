@@ -36,6 +36,8 @@ import time
 
 import numpy as np
 
+from realm_tools.place_cell_lib.channels import (LIDAR_MAX_RANGE,
+                                                 LIDAR_SENTINEL)
 from realm_tools.place_cell_lib.place_cells import VisualPlaceCellEnsemble
 
 # The collection headings, radians, in the order collect_data captured them.
@@ -45,9 +47,10 @@ from realm_tools.place_cell_lib.place_cells import VisualPlaceCellEnsemble
 THETAS = (0.0, 0.7854, 1.5708, 2.3562, 3.1416, 3.9270, 4.7124, 5.4978)
 
 # Matches collect_data's lidar handling via channels.load_channel_blocks.
+# LIDAR_MAX_RANGE and LIDAR_SENTINEL are imported above rather than set
+# here: the runtime encode has to agree with the fit, and a second copy of
+# the number is how that drifts.
 LIDAR_HEADING_INDEX = 0
-LIDAR_MAX_RANGE = 8.0
-LIDAR_SENTINEL = -1.0
 
 
 class VpceObserver:

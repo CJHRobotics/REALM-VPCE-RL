@@ -214,6 +214,58 @@ def test_a_lidar_population_never_falls_back_to_the_panoramas():
     return 'no path view rather than a fabricated one'
 
 
+# --------------------------------------------------- one cap, every reader
+
+def test_every_reader_uses_one_lidar_cap():
+    """A fit and a readout at different caps is invisible to every check.
+
+    The feature matrix comes out the right WIDTH either way -- the mask
+    channel is appended regardless -- so the width guards downstream pass
+    and the responses are quietly wrong. Before the boundary cells nothing
+    read the lidar block in anger and four copies of 8.0 happened to agree.
+    """
+    from realm_tools.place_cell_lib import channels as ch
+    from realm_tools.rl_lib import vpce_observer as vo
+    import fit_place_fields as fit
+    import inspect
+
+    loader = inspect.signature(ch.load_channel_blocks).parameters
+    mask = inspect.signature(ch.mask_lidar).parameters
+    caps = {
+        'channels.LIDAR_MAX_RANGE': ch.LIDAR_MAX_RANGE,
+        'load_channel_blocks default': loader['lidar_max_range'].default,
+        'mask_lidar default': mask['max_range'].default,
+        'fit_place_fields': fit.LIDAR_MAX_RANGE,
+        'vpce_observer': vo.LIDAR_MAX_RANGE,
+    }
+    assert len(set(caps.values())) == 1, \
+        'readers disagree on the lidar cap: ' + repr(caps)
+    sentinels = {
+        'channels.LIDAR_SENTINEL': ch.LIDAR_SENTINEL,
+        'load_channel_blocks default': loader['lidar_sentinel'].default,
+        'mask_lidar default': mask['sentinel'].default,
+        'fit_place_fields': fit.LIDAR_SENTINEL,
+        'vpce_observer': vo.LIDAR_SENTINEL,
+    }
+    assert len(set(sentinels.values())) == 1, \
+        'readers disagree on the sentinel: ' + repr(sentinels)
+    return (f'{len(caps)} readers, cap {ch.LIDAR_MAX_RANGE} m, '
+            f'sentinel {ch.LIDAR_SENTINEL}')
+
+
+def test_the_two_analysis_readers_do_not_restate_the_cap():
+    """They take the default. A literal here is how the caps drift apart."""
+    bad = []
+    for name in ('cell_field_maps.py', 'path_activations.py'):
+        src = open(os.path.join(REPO, 'analysis', name)).read()
+        for line in src.splitlines():
+            if 'lidar_max_range=' in line or 'lidar_sentinel=' in line:
+                bad.append(f'{name}: {line.strip()}')
+    assert not bad, 'the cap is restated instead of taken from channels:\n  ' \
+                    + '\n  '.join(bad)
+    return 'the maps and the route encode take channels.py\u2019s default'
+
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith('test_')]
     width = max(len(t.__name__) for t in tests)

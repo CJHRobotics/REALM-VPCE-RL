@@ -78,8 +78,8 @@ def main():
         raise SystemExit(f'{ens_path} carries no channel scales, so its '
                          f'feature space cannot be reproduced. Refit it.')
 
-    blocks, xy = ch.load_channel_blocks(data, lidar_max_range=8.0,
-                                        lidar_sentinel=-1.0,
+    # Cap and sentinel from channels.py, the one place they are set.
+    blocks, xy = ch.load_channel_blocks(data,
                                         lidar_mask_channel=True)
     # The ENSEMBLE's own divisors, never re-measured here, for the reason
     # cell_field_maps gives: scales measured on this handful of waypoints

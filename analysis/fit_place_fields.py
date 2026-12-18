@@ -110,8 +110,11 @@ from realm_tools.simulation_lib.arena_paths import arena_xml
 
 # Matches the collection job's lidar handling, so features assembled here are
 # the same ones the paper's analysis saw.
-LIDAR_MAX_RANGE = 8.0
-LIDAR_SENTINEL = -1.0
+# The cap and the sentinel come from channels.py, which is the one
+# place they are set: a library fitted at one cap and read out at
+# another assembles to the right width and the wrong numbers.
+LIDAR_MAX_RANGE = ch.LIDAR_MAX_RANGE
+LIDAR_SENTINEL = ch.LIDAR_SENTINEL
 
 # Size is the only rule that rejects anything. The two presets are the two
 # ways of measuring it, and NEITHER consults a position: 'effective' reads the

@@ -181,9 +181,10 @@ def response_maps(arena, ensemble_path, use_gpu=True, subsample=None,
           flush=True)
 
     t0 = time.time()
-    blocks, xy = ch.load_channel_blocks(
-        data_path, lidar_max_range=8.0, lidar_sentinel=-1.0,
-        lidar_mask_channel=True)
+    # Cap and sentinel from channels.py, the one place they are set --
+    # they must match what the ensemble was fitted under.
+    blocks, xy = ch.load_channel_blocks(data_path,
+                                        lidar_mask_channel=True)
 
     if subsample and subsample < len(xy):
         sel = np.random.default_rng(seed).choice(len(xy), subsample,

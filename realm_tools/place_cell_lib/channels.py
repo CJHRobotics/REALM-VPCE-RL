@@ -4,22 +4,33 @@ Each descriptor channel is loaded as its own block so the agglomeration can
 be run on one channel at a time (hog / color / spatial / lidar) as well as
 on combinations. Two things differ from `load_selective_features`:
 
-1. **Lidar range.** `lidar_max_range` now defaults to infinity: beams are
-   passed through at whatever range they return, and only non-finite beams
-   — the sensor reporting "no hit" — become the sentinel, still flagged in
-   the companion binary channel.
+1. **Lidar range.** `LIDAR_MAX_RANGE` below is the one place the cap is
+   set, and every caller takes it from here. Beams returning beyond it, and
+   non-finite beams — the sensor reporting "no hit" — become the sentinel,
+   flagged in the companion binary channel.
 
-   It was 5 m, on the argument that real range perception is bounded. That
-   cap threw away most of what the sensor measured: the arenas are 20 m
-   across and the sensor reaches 40 m, so a 5 m limit reduced the lidar to
-   "how close is the nearest wall" over a narrow band.
+   IT HAS TO BE ONE NUMBER, which is why it lives here. The fit, the
+   response maps, the route encode and the runtime observer each used to
+   carry their own copy, and this module defaulted to infinity. They all
+   happened to say 8.0, so nothing was wrong; but a library fitted at one
+   cap and read out at another produces a feature matrix of exactly the
+   right WIDTH and entirely wrong CONTENTS, which is the one mismatch the
+   width check downstream cannot see. The same argument the module makes
+   about per-block scales applies with more force here.
 
-   Worth knowing what the uncapped channel now is. A 360-degree unbounded
-   range scan in a convex arena is very close to a complete geometric
-   readout of position — far more informative than any camera channel, and
-   correspondingly less like bounded animal perception. That strengthens
-   lidar's role as the landmark-null control, since it still cannot see a
-   panel, but it changes what a lidar-versus-camera comparison means.
+   Worth knowing what the cap does at 8 m in these arenas. The discs are
+   20 m across and the sensor reaches 40 m, so an uncapped scan would be
+   very close to a complete geometric readout of position — far more
+   informative than any camera channel, and correspondingly less like
+   bounded animal perception. The cap buys back the bound, at a cost:
+   anywhere further than 8 m from every surface, all 360 beams return the
+   sentinel and the mask is all zero, so those locations are identical to
+   the model. In a bare r = 10 m disc that is a 2 m-radius hole at the
+   centre; obstacles fill it in to the extent they stand in it.
+
+   Raise it to `float('inf')` for the complete-geometry reading. It is one
+   number and everything follows it, but a library fitted under one value
+   cannot be read out under another — refit.
 
 2. **Per-block scaling.** Channels have wildly different dimensionalities
    and magnitudes (hog 30240-d, lidar 720-d). Left raw, whichever block has
@@ -50,6 +61,13 @@ if REPO not in sys.path:
 
 VISUAL_KEYS = ('hog', 'color_hist', 'spatial')
 
+# THE LIDAR CAP, defined once. See note 1 in the module docstring: the fit,
+# the maps, the route encode and the runtime observer must all use this
+# value, because a mismatch between any two of them is invisible to every
+# check downstream. Import it; do not restate it.
+LIDAR_MAX_RANGE = 8.0            # metres; float('inf') for the raw scan
+LIDAR_SENTINEL = -1.0            # what an out-of-range beam reads as
+
 # Channel groupings run by the experiment. Each entry names the blocks
 # that get concatenated for that configuration.
 # 'visual' and 'all' lost the `spatial` block on 2026-12-02, when
@@ -70,7 +88,8 @@ CHANNEL_SETS = {
 }
 
 
-def mask_lidar(lidar, max_range=float('inf'), sentinel=-1.0, with_mask_channel=True):
+def mask_lidar(lidar, max_range=LIDAR_MAX_RANGE,
+               sentinel=LIDAR_SENTINEL, with_mask_channel=True):
     """Bound the agent's distance perception.
 
     Beams returning beyond `max_range`, and beams that are non-finite
@@ -106,8 +125,8 @@ def mask_lidar(lidar, max_range=float('inf'), sentinel=-1.0, with_mask_channel=T
 
 def load_channel_blocks(data_path,
                         n_orientations   = 8,
-                        lidar_max_range  = float('inf'),
-                        lidar_sentinel   = -1.0,
+                        lidar_max_range  = LIDAR_MAX_RANGE,
+                        lidar_sentinel   = LIDAR_SENTINEL,
                         lidar_mask_channel = True,
                         lidar_heading_index = 0,
                         verbose = True):
