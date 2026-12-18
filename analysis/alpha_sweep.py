@@ -99,7 +99,11 @@ def clip_facts(m2d, in_env, bin_area, alpha):
     peak = float(m.max())
     if peak <= 0:
         return dict(area=0.0, keep=0.0, cc=0.0, nc=0)
-    mask = m >= alpha * peak
+    # AND in_env, which only matters at alpha 0 and matters a lot there.
+    # Off the floor m is 0, and `0 >= 0` is true, so an unmasked cut at
+    # alpha 0 takes the whole rectangular grid: on the r = 10 arenas that
+    # reported a field twice the area of the arena it sits in.
+    mask = (m >= alpha * peak) & in_env
     n = int(mask.sum())
     if not n:
         return dict(area=0.0, keep=0.0, cc=0.0, nc=0)
@@ -124,11 +128,14 @@ def active_mask(maps, in_env, alpha):
     absolute level for one cell and is not comparable between cells.
     """
     inside = maps[:, in_env]                       # (n_cells, n_in_env)
-    peaks = inside.max(axis=1)
+    peaks = inside.max(axis=1)[:, None]
     # A cell with no response anywhere is on nowhere rather than on
-    # everywhere, which is what 0 >= 0 would give.
-    peaks = np.where(peaks > 0, peaks, np.inf)[:, None]
-    return inside >= alpha * peaks
+    # everywhere, which is what 0 >= 0 would give. An infinite threshold
+    # said that too, until alpha reached 0 and `0 * inf` became nan: the
+    # comparison still answered False, but by accident and with a warning
+    # on every frame. A mask says it on purpose.
+    live = peaks > 0
+    return live & (inside >= alpha * np.where(live, peaks, 1.0))
 
 
 def coverage_map(maps, in_env, alpha):
@@ -282,15 +289,25 @@ def draw_clipped(ax, m2d, G, lobes, alpha, gamma=0.5, fit_ellipse=False):
     norm = matplotlib.colors.PowerNorm(gamma, vmin=0.0,
                                        vmax=peak if peak > 0 else 1.0)
     rgba = matplotlib.colormaps['magma'](norm(vals))
-    keep = vals >= thr if peak > 0 else np.zeros_like(vals, dtype=bool)
+    # & in_env for the reason clip_facts gives: at alpha 0 the threshold is
+    # 0 and the padding around the arena clears it.
+    keep = ((vals >= thr) & G['in_env'] if peak > 0
+            else np.zeros_like(vals, dtype=bool))
     rgba[..., 3] = np.where(G['in_env'],
                             np.where(keep, 1.0, GHOST_ALPHA), 0.0)
     ax.imshow(np.transpose(rgba, (1, 0, 2)), origin='lower',
               interpolation='nearest', extent=ext)
-    if peak > 0:
+    # AT ALPHA 0 THERE IS NO BOUNDARY TO DRAW. Nothing is clipped, so the
+    # region the clip leaves is the whole arena, and an ellipse fitted to
+    # it is a circle the size of the floor drawn over every cell -- a shape
+    # that was never measured, asserted on all 994 tiles. The frame is the
+    # unclipped reference: the map, and nothing claiming to bound it.
+    if peak > 0 and alpha > 0:
         ax.contour(G['xc'], G['yc'], keep.T.astype(float),
                    levels=[0.5], colors=CONTOUR_COLOR, linewidths=0.7)
-    if fit_ellipse:
+    if alpha <= 0:
+        ells = []
+    elif fit_ellipse:
         ells = [(r['centroid_x'], r['centroid_y'], r['semi_major_m'],
                  r['semi_minor_m'], r['orientation_rad'])
                 for _, r in lobes.iterrows()]

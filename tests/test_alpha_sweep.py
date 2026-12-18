@@ -30,12 +30,16 @@ import numpy as np                                             # noqa: E402
 import matplotlib                                              # noqa: E402
 matplotlib.use('Agg')
 
-from alpha_sweep import (arena_facts, clip_facts, coverage_map,  # noqa: E402
-                         ellipses_from_mask, parse_alphas, pick_cells)
+from alpha_sweep import (active_mask, arena_facts, clip_facts,  # noqa: E402
+                         coverage_map, draw_clipped, ellipses_from_mask,
+                         parse_alphas, pick_cells)
 from realm_tools.place_cell_lib.rules import field_shape       # noqa: E402
 
 BIN = 0.1
 SIGMA = 2.0
+# draw_clipped takes the bank's lobes for --fit-ellipse and ignores them
+# otherwise; these tests never use that path.
+EMPTY_LOBES = None
 # Tracked in the repo, so the subprocess tests need no collected dataset.
 ARENA = 'circ_lm10_r10_o10_tex'
 
@@ -78,6 +82,77 @@ def gaussian(cx=0.0, cy=0.0, sigma=SIGMA, half=15.0, bin_m=BIN):
     GX, GY = np.meshgrid(g, g, indexing='ij')
     m = np.exp(-((GX - cx) ** 2 + (GY - cy) ** 2) / (2 * sigma ** 2))
     return m.astype(np.float32), np.ones_like(m, dtype=bool)
+
+
+DISC_R = 2.4
+
+
+def disc(cx=0.5, cy=0.0, sigma=0.5, half=3.0, bin_m=0.1, r=DISC_R):
+    """(map, in_env, G) for a Gaussian on a DISC inside a square grid.
+
+    The other helpers here make in_env the whole rectangle, which is why
+    nothing caught what alpha 0 did: off the floor the response is 0, and
+    `0 >= 0` is true, so an unmasked cut takes the padding with it. A real
+    arena is a disc in a square and always has that padding.
+    """
+    g = np.arange(-half, half + bin_m / 2, bin_m)
+    GX, GY = np.meshgrid(g, g, indexing='ij')
+    in_env = (GX ** 2 + GY ** 2) <= r ** 2
+    m = (np.exp(-((GX - cx) ** 2 + (GY - cy) ** 2) / (2 * sigma ** 2))
+         * in_env).astype(np.float32)
+    G = dict(xc=g, yc=g, bin_m=bin_m, bin_area=bin_m ** 2, gx=len(g),
+             gy=len(g), in_env=in_env,
+             x_edges=np.append(g - bin_m / 2, g[-1] + bin_m / 2),
+             y_edges=np.append(g - bin_m / 2, g[-1] + bin_m / 2))
+    return m, in_env, G
+
+
+def test_alpha_zero_keeps_the_floor_and_not_the_padding():
+    """At alpha 0 the cut is `>= 0`, which the padding also satisfies."""
+    m, in_env, G = disc()
+    floor = float(in_env.sum()) * G['bin_area']
+    whole = float(in_env.size) * G['bin_area']
+    f = clip_facts(m, in_env, G['bin_area'], 0.0)
+    assert abs(f['area'] - floor) < 1e-6, (f['area'], floor)
+    assert f['area'] < 0.75 * whole, 'the cut took the padding with it'
+    assert abs(f['keep'] - 1.0) < 1e-6, f
+    return f'alpha 0 keeps the {floor:.1f} m2 floor, not the {whole:.0f} grid'
+
+
+def test_alpha_zero_draws_no_boundary():
+    """Nothing is clipped, so there is no region for an ellipse to bound."""
+    import matplotlib.pyplot as plt
+    m, _, G = disc()
+    fig, ax = plt.subplots()
+    try:
+        none_at_zero = draw_clipped(ax, m, G, EMPTY_LOBES, 0.0)
+        some_above = draw_clipped(ax, m, G, EMPTY_LOBES, 0.05)
+    finally:
+        plt.close(fig)
+    assert none_at_zero == [], none_at_zero
+    assert len(some_above) == 1, some_above
+    # And the one above alpha 0 bounds the FIELD, not the arena. sigma 0.5
+    # puts the alpha-0.05 radius at sqrt(2 s^2 ln 20) = 1.22 m, well inside
+    # the 2.4 m disc, so an ellipse near the disc's own size would mean the
+    # cut had taken the floor instead of the field.
+    assert some_above[0][2] < 0.7 * DISC_R, some_above
+    return 'alpha 0 draws no ellipse; 0.05 draws one around the field'
+
+
+def test_a_silent_cell_needs_no_infinity():
+    """The guard must not go through `0 * inf`, which is nan at alpha 0."""
+    import warnings
+    m, in_env, _ = disc()
+    maps = np.stack([m, np.zeros_like(m)])
+    for a in (0.0, 0.5):
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter('always')
+            on = active_mask(maps, in_env, a)
+            coverage_map(maps, in_env, a)
+        assert not w, [str(x.message) for x in w]
+        assert not on[1].any(), f'the silent cell was on at alpha {a}'
+    assert on[0].sum() > 0, 'the live cell was off everywhere at alpha 0.5'
+    return 'a silent cell is off at alpha 0 and 0.5, with no warning'
 
 
 def test_keep_is_one_minus_alpha():
