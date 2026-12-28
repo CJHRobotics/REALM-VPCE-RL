@@ -105,9 +105,31 @@ CHANNEL_SETS = {
     'color'  : ('color_hist',),
     'spatial': ('spatial',),          # legacy datasets only
     'lidar'  : ('lidar',),
+    'bvc'    : ('bvc',),
     'visual' : ('hog', 'color_hist'),
     'all'    : ('hog', 'color_hist', 'lidar'),
 }
+
+# Boundary-cell rings for the 'bvc' block. One entry per ring of 8 cells.
+#
+# The default is the single proximity ring -- 8 cells, the border-cell
+# configuration tied to the action clearance. It is the one that lines up
+# with the action set, and it is the comparison the lidar channel exists to
+# make: 8 numbers against the raw scan's 720.
+#
+# For the conjunctive distance-by-bearing basis pass several, e.g.
+# (0.0, 0.75, 1.5, 3.0) for 32 cells. Eight bearings at ONE distance cannot
+# tell a wall at 0.8 m from a wall at 3 m, so the single ring is a
+# proximity code rather than a vector code; the rings are what make it a
+# vector code. See boundary_cells.py.
+BVC_RINGS = (0.0,)
+
+# The action length the cells' tuning scale is derived from. It must be the
+# robot's -- MyRobot's default is 0.5 -- because the clearance, and with it
+# the distance at which a cell sits at half maximum, comes from it. A
+# library fitted on cells built at one action length cannot be read out
+# against another, exactly as with LIDAR_MAX_RANGE above.
+BVC_ACTION_LENGTH = 0.5
 
 
 def mask_lidar(lidar, max_range=LIDAR_MAX_RANGE,
@@ -145,12 +167,55 @@ def mask_lidar(lidar, max_range=LIDAR_MAX_RANGE,
     return np.concatenate([out, in_range.astype(np.float32)], axis=1)
 
 
+def load_lidar(data_path, n_orientations=8, heading_index=0):
+    """The RAW range image and the positions, one scan per location.
+
+    (lidar, xy): (n_loc, n_beams) float32 with non-finite beams still
+    non-finite, and (n_loc, 2) float32.
+
+    THE ONE PLACE THE SCAN IS READ OFF DISK. `load_channel_blocks` below
+    goes through it, and so does anything that wants the geometry rather
+    than the feature block -- the boundary-cell sweep in particular, which
+    needs several reductions of the same scan and must not reimplement the
+    reshape. A collection writes one row per (location, heading) for the
+    camera and, depending on when it was collected, either one scan per
+    location or one per row; the two layouts are told apart by length, and
+    getting that wrong silently reads every eighth location's scan.
+
+    Returns the scan UNTOUCHED: no cap, no sentinel. `mask_lidar` applies
+    those, and a boundary cell must not see them -- the sentinel is -1 and a
+    proximity cell reads -1 as a surface one metre behind the robot.
+    """
+    import h5py
+
+    with h5py.File(data_path, 'r') as f:
+        if 'lidar' not in set(f.keys()):
+            raise KeyError(f'{data_path} has no lidar field')
+        xs = np.asarray(f['x'][:], dtype=np.float64)
+        ys = np.asarray(f['y'][:], dtype=np.float64)
+        n_loc = len(xs) // n_orientations
+        lidar = np.asarray(f['lidar'][:], dtype=np.float32)
+    if lidar.shape[0] == n_loc:
+        pass                                        # one scan per location
+    elif lidar.shape[0] == n_loc * n_orientations:
+        lidar = lidar.reshape(n_loc, n_orientations, -1)[:, heading_index, :]
+    else:
+        raise ValueError(f'unexpected lidar shape {lidar.shape} for '
+                         f'{n_loc} locations at {n_orientations} headings')
+    xy = np.stack([xs.reshape(n_loc, n_orientations)[:, 0],
+                   ys.reshape(n_loc, n_orientations)[:, 0]],
+                  axis=1).astype(np.float32)
+    return lidar, xy
+
+
 def load_channel_blocks(data_path,
                         n_orientations   = 8,
                         lidar_max_range  = LIDAR_MAX_RANGE,
                         lidar_sentinel   = LIDAR_SENTINEL,
                         lidar_mask_channel = True,
                         lidar_heading_index = 0,
+                        bvc_rings = BVC_RINGS,
+                        bvc_action_length = BVC_ACTION_LENGTH,
                         verbose = True):
     """Load every feature channel separately, plus positions.
 
@@ -158,6 +223,14 @@ def load_channel_blocks(data_path,
     -------
     blocks : dict  name -> (n_loc, d) float32, one entry per available channel
     xy     : (n_loc, 2) float32 positions
+
+    Notes
+    -----
+    The 'bvc' block is DERIVED from the raw lidar rather than read from the
+    file, so it appears for every dataset that has a lidar field, including
+    the ones collected before boundary cells existed. `bvc_rings` and
+    `bvc_action_length` define the cells; a library fitted under one pair
+    cannot be read out under another.
     """
     import h5py
 
@@ -191,13 +264,11 @@ def load_channel_blocks(data_path,
 
         # --- lidar ---------------------------------------------------------
         if 'lidar' in keys:
-            lidar = np.asarray(f['lidar'][:], dtype=np.float32)
-            if lidar.shape[0] == n_loc:
-                pass                                    # one scan per location
-            elif lidar.shape[0] == n_loc * n_orientations:
-                lidar = lidar.reshape(n_loc, n_orientations, -1)[:, lidar_heading_index, :]
-            else:
-                raise ValueError(f'unexpected lidar shape {lidar.shape}')
+            # Through load_lidar, not a second reshape: see its docstring.
+            # The file is open twice as a result, which costs a handle and
+            # buys one statement of the per-location/per-row layout rule.
+            lidar, _ = load_lidar(data_path, n_orientations=n_orientations,
+                                  heading_index=lidar_heading_index)
             fin = np.isfinite(lidar)
             no_read = float((~fin).mean())
             beyond = float((fin & (lidar > lidar_max_range)).mean())
@@ -226,6 +297,38 @@ def load_channel_blocks(data_path,
                       f'block\'s {blocks["lidar"].shape[1]} columns carry no '
                       f'information. Harmless alone, dilutive combined; '
                       f'pass lidar_mask_channel=False to drop them.')
+
+            # --- boundary cells, derived from the same raw scan ------------
+            #
+            # Computed here rather than read from the file's own `bvc`
+            # field, which collect_data also writes. One source of truth:
+            # the tuning is a modelling choice that will be tuned, and nine
+            # arenas are already on disk collected before it existed. A
+            # derived block means changing the cells is a rerun of the
+            # analysis, not a recollection -- and a stored copy that drifts
+            # from the live one cannot cause a silent mismatch, because
+            # nothing reads it.
+            #
+            # From the RAW scan, before mask_lidar. The sentinel is -1, and
+            # a cell handed -1 reads it as a boundary one metre BEHIND the
+            # robot, which saturates the proximity ring at every location
+            # the sensor failed to see anything from.
+            #
+            # LIDAR_MAX_RANGE does not enter. A boundary cell is bounded by
+            # its own tuning -- the default ring is at half maximum by
+            # 0.75 m and negligible past about 2 m -- so it already is the
+            # bounded distance perception the cap was reaching for, and
+            # capping the scan first would only flatten beams the Gaussian
+            # has already discarded.
+            from realm_tools.place_cell_lib.boundary_cells import (
+                BoundaryVectorCells)
+            cells = BoundaryVectorCells(preferred_distances=bvc_rings,
+                                        action_length=bvc_action_length)
+            blocks['bvc'] = cells.activate(lidar, heading_index=0)
+            if verbose:
+                print(f'  bvc: {cells!r}')
+        elif verbose:
+            print('  lidar: absent, so no boundary-cell block either')
 
     xy = np.stack([xs.reshape(n_loc, n_orientations)[:, 0],
                    ys.reshape(n_loc, n_orientations)[:, 0]], axis=1).astype(np.float32)

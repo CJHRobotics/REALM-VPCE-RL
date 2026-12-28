@@ -425,8 +425,40 @@ class MyRobot(HamBot):
         self.teleport_robot(x=new_x, y=new_y, theta=action_theta, settle=settle)
         return new_x, new_y, action_theta
 
+    def get_boundary_vector_cells(self, cells=None):
+        """Egocentric boundary-cell activations, in the action frame.
+
+        Eight graded cells over the same 45-degree wedges the action mask is
+        built from: cell k reports how close the nearest surface is in the
+        direction action k would take the robot, at its maximum with a wall
+        against the robot and at half maximum exactly where the mask stops
+        calling that action available.
+
+        Returns (8,) float32. Pass a `BoundaryVectorCells` to reuse one
+        rather than rebuilding it per step, and to read a conjunctive
+        multi-ring population instead of the default single ring.
+
+        Imported inside the call, not at module scope: `place_cell_lib`'s
+        package init pulls in the clustering module and therefore sklearn,
+        which a Webots controller has no business requiring in order to
+        drive a robot.
+        """
+        from realm_tools.place_cell_lib.boundary_cells import BoundaryVectorCells
+
+        if cells is None:
+            cells = getattr(self, '_bvc', None)
+            if cells is None:
+                cells = BoundaryVectorCells(action_length=self.action_length)
+                self._bvc = cells
+        # One simulated step, for the same reason get_possible_actions takes
+        # one: the range image is stale until the sensor has been read.
+        while self.experiment_supervisor.step(self.timestep) != -1:
+            scan = np.asarray(self.lidar.getRangeImage(), dtype=np.float64)
+            return cells.activate(scan,
+                                  heading_index=self.get_closest_action_index())
+
     def get_possible_actions(self):
-        min_action_distance = self.action_length + 0.25
+        min_action_distance = action_clearance(self.action_length)
         while self.experiment_supervisor.step(self.timestep) != -1:
             relative_distances = RelativeDistances(lidar_range_image=self.lidar.getRangeImage())
             available_actions = [0] * 8

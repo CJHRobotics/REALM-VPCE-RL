@@ -26,6 +26,7 @@ from realm_tools.simulation_lib.arena_paths import arena_positions, arena_xml
 from realm_tools.simulation_lib.webots_exit import quit_on_crash
 from realm_tools.experiment_lib.loggers.visual_data_set import PovDataset
 from realm_tools.image_lib.image_feature_lib import extract_feature_dict
+from realm_tools.place_cell_lib.boundary_cells import BoundaryVectorCells
 
 
 # Arenas live in more than one directory -- `vpce` for the place-field
@@ -116,6 +117,29 @@ robot = MyRobot()
 # this node's GPU for the rest of the walltime.
 quit_webots = quit_on_crash(robot)
 
+# Boundary vector cells over the lidar wedges, written alongside the raw
+# scan. Eight floats a location against the scan's 360, so the cost is
+# nothing and the dataset says what the model saw rather than leaving every
+# reader to re-derive it.
+#
+# THE RAW SCAN REMAINS AUTHORITATIVE. `channels.py` recomputes these from
+# `lidar` rather than reading this field, so a change to the tuning does not
+# need nine arenas recollected and a stored copy cannot silently disagree
+# with the live one. This field is for inspection -- open the .h5 and see
+# the cells -- and so that a dataset carries its own boundary-cell readout
+# for anything that does not go through the channel loader.
+#
+# heading_index is 0 throughout, and it has to be: `capture_pov_images`
+# reads the range image at thetas[0] = 0.0 rad, so the stored scan is always
+# taken facing along action 0. The cells default to the action frame, which
+# is what anything building a place code wants -- an egocentric code turns
+# when the robot turns, and a place cell built on one would not be a place
+# cell. At heading 0 that frame is still not a relabelling of the wedges:
+# beam index runs clockwise and action index anticlockwise, so the map is a
+# mirror about the robot's nose. See boundary_cells._to_action_frame.
+_bvc = BoundaryVectorCells(action_length=robot.action_length)
+print(f'boundary cells: {_bvc!r}')
+
 
 PROGRESS_EVERY_S = 30.0
 PROGRESS_DIR = 'data_cache/collect_progress'
@@ -183,7 +207,9 @@ def flush_batch(images, meta, dataset):
     per-heading field. Lidar is a 360-degree scan that already covers all
     directions from one reading, so we log it *once per position* (only
     when lidar_scan is not None in the meta tuple) instead of broadcasting
-    the same scan to every heading row.
+    the same scan to every heading row. The eight boundary-cell
+    activations derived from that scan go on the same rows, for the same
+    reason.
     """
     with ThreadPoolExecutor() as executor:
         feature_dicts = list(executor.map(_extractor, images))
@@ -194,6 +220,7 @@ def flush_batch(images, meta, dataset):
                        **fd)
         if lidar_scan is not None:
             kwargs['lidar'] = lidar_scan
+            kwargs['bvc'] = _bvc.activate(lidar_scan, heading_index=0)
         dataset.add_observation(**kwargs)
 
 
