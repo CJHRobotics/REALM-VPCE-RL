@@ -16,25 +16,34 @@
 #
 # Anything after the arena goes to analysis/study_positions.py.
 #
-#   REALM_LIB      place-cell library    (<arena>_visual_eff15)
-#   REALM_VBC_LIB  boundary-cell library (<arena>_lidar_eff15)
-#   REALM_ALPHAS   the sweep             (0:0.50:0.05 -- eleven, from zero)
+#   REALM_LIB      place-cell library  (<arena>_visual_eff15)
+#   REALM_ALPHAS   the sweep           (0:0.50:0.05 -- eleven, from zero)
 #   REALM_FORCE=1  re-render datasets that already exist
 #
-# TWO POPULATIONS over one set of positions. The renders do not care which
-# library reads them -- collect_data writes the camera blocks AND the lidar
-# scan for every position it visits -- so the expensive half of this job is
-# shared, and each library is swept over the same held-out grid and the same
-# route waypoints. The page then carries both under one alpha slider.
+# TWO POPULATIONS over one set of positions, and only one of them is a fit.
+# The renders do not care who reads them -- collect_data writes the camera
+# blocks AND the lidar scan for every position it visits -- so the expensive
+# half of this job is shared:
 #
-# The boundary-cell library is OPTIONAL: without it the job produces exactly
-# what it did before. Fit it with
+#   place cells      the fitted library, agglomerated over hog + colour,
+#                    swept over the held-out grid and the route waypoints
+#   boundary cells   eight Gaussians over the 45-degree lidar wedges, one
+#                    per action. No fit, no ensemble, no GPU: a few seconds
+#                    of arithmetic on the same two renders
+#
+# The page then carries both under one alpha slider.
+#
+# THE OLD LIDAR LIBRARY IS NO LONGER SWEPT. Until now the second population
+# was the same agglomeration run over the 360-beam lidar channel, called the
+# vector boundary cells; REALM_VBC_LIB pointed at it. It has been replaced
+# by the eight analytic cells above, which are the thing that name meant.
+# The lidar channel is untouched, so
 #
 #   ALPHA_SWEEP=0 sbatch slurm/fit_place_fields.sh <arena> --channels lidar \
 #       --out data/vpce/place_fields/<arena>_lidar_eff15.h5
 #
-# ALPHA_SWEEP=0 because the sweep that matters here is the one below, over
-# the held-out grid rather than over the fit's own training positions.
+# still builds that library for a separate comparison; this job just does
+# not draw it, and REALM_VBC_LIB is ignored.
 #
 # ------------------------------------------------------------- SLURM header
 #SBATCH --job-name=astudy
@@ -79,10 +88,8 @@ mkdir -p slurm/logs data/vpce/collect_data data/vpce/alpha_study \
          analysis/figures/alpha_sweep
 
 LIB="${REALM_LIB:-${ARENA}_visual_eff15}"
-VBC_LIB="${REALM_VBC_LIB:-${ARENA}_lidar_eff15}"
 ALPHAS="${REALM_ALPHAS:-0:0.50:0.05}"
 ENS="data/vpce/place_fields/${LIB}.h5"
-VBC_ENS="data/vpce/place_fields/${VBC_LIB}.h5"
 STUDY="data/vpce/alpha_study"
 SINGULARITY=/apps/singularity/bin/singularity
 
@@ -100,17 +107,13 @@ if [[ ! -f "$ENS" ]]; then
     exit 1
 fi
 
-# The libraries this run sweeps, as "stem:ensemble" pairs. The boundary
-# cells are skipped rather than fatal: the lidar fit is new, and a job that
-# refused to run without it would take the place-cell study down with it.
+# One fitted library now, not two. The boundary cells are not a fit and
+# have no ensemble to name; they are swept in their own step below.
 LIBS=("${LIB}:${ENS}")
-if [[ -f "$VBC_ENS" ]]; then
-    LIBS+=("${VBC_LIB}:${VBC_ENS}")
-else
-    echo "NOTE: no boundary-cell ensemble at $VBC_ENS"
-    echo "      place cells only. To add them:"
-    echo "        ALPHA_SWEEP=0 sbatch slurm/fit_place_fields.sh $ARENA \\"
-    echo "            --channels lidar --out $VBC_ENS"
+if [[ -n "${REALM_VBC_LIB:-}" ]]; then
+    echo "NOTE: REALM_VBC_LIB is set and is ignored. The lidar-channel"
+    echo "      library is no longer part of this study; the eight analytic"
+    echo "      boundary cells replaced it. See the header."
 fi
 
 XVFB_SCREEN="${XVFB_SCREEN:-320x240x24}"
@@ -199,10 +202,10 @@ render() {
 render "$HELD_CSV" "${ARENA}_heldout" "held-out grid"
 render "$PATH_CSV" "${ARENA}_paths"   "route waypoints"
 
-# --- 3 and 4. sweep each library, then measure it along the routes ---------
-# Both libraries read the SAME two datasets. alpha_sweep names its outputs
-# after the ensemble and path_activations after the library, so the two
-# passes cannot land on each other's files.
+# --- 3 and 4. sweep the library, then measure it along the routes ---------
+# alpha_sweep names its outputs after the ensemble and path_activations
+# after the library, so a second library swept later cannot land on this
+# one's files.
 for entry in "${LIBS[@]}"; do
     stem="${entry%%:*}"; ens="${entry#*:}"
 
@@ -221,15 +224,28 @@ for entry in "${LIBS[@]}"; do
             --ensemble "$ens"
 done
 
+# --- 4b. the boundary cells, over the same two renders ---------------------
+# Seconds, not minutes: eight Gaussians on a 360-float scan, no ensemble to
+# load and no feature matrix to build, so it is deliberately after the
+# expensive steps and its failure is not fatal to them. The output is a few
+# megabytes -- the eight maps and the per-waypoint readings, not sprites --
+# because everything that draws them runs in alpha_study.py, which means
+# changing how a boundary cell is drawn needs none of this job again.
+echo; echo "--- the boundary cells ---"
+"$SINGULARITY" exec "${BINDS[@]+"${BINDS[@]}"}" "$SIF" "$PYTHON_BIN" \
+    analysis/boundary_cell_sweep.py --arena "$ARENA" \
+        --dataset "data/vpce/collect_data/${ARENA}_heldout.h5" \
+        --paths   "data/vpce/collect_data/${ARENA}_paths.h5" \
+    || { echo "the boundary-cell sweep failed; the page will build without" \
+              "them" >&2; }
+
 # --- 5. the page -----------------------------------------------------------
 # Built here so the binary sheets are written beside the sprites and travel
 # with them; the page itself is small and reads both from alongside.
 echo; echo "--- the page ---"
 SWEPT_LIB="${LIB}_heldout"
-PAGE_ARGS=(--arena "$ARENA" --lib "$SWEPT_LIB")
-[[ -f "$VBC_ENS" ]] && PAGE_ARGS+=(--vbc-lib "${VBC_LIB}_heldout")
 "$SINGULARITY" exec "${BINDS[@]+"${BINDS[@]}"}" "$SIF" "$PYTHON_BIN" \
-    analysis/alpha_study.py "${PAGE_ARGS[@]}" \
+    analysis/alpha_study.py --arena "$ARENA" --lib "$SWEPT_LIB" \
     || { echo "page build failed; the data above is still good" >&2; }
 
 ELAPSED=$(( $(date +%s) - T_START ))
@@ -237,8 +253,7 @@ echo
 echo "===================================================================="
 echo "Finished : $(date -Is)   ${ELAPSED}s"
 echo "--- produced ---"
-PRODUCED="$SWEPT_LIB|alpha_study"
-[[ -f "$VBC_ENS" ]] && PRODUCED="$PRODUCED|${VBC_LIB}_heldout"
+PRODUCED="$SWEPT_LIB|alpha_study|${ARENA}_bvc"
 ls -lh analysis/figures/alpha_sweep/ | grep -E "$PRODUCED" || true
 ls -lh "$STUDY" || true
 echo
