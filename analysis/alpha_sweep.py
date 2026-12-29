@@ -76,6 +76,8 @@ from cell_field_maps import (ELLIPSE_COLOR, demo_maps,         # noqa: E402
                              response_maps)
 from realm_tools.place_cell_lib.field_bank import per_cell     # noqa: E402
 from realm_tools.place_cell_lib.rules import LN2, field_shape   # noqa: E402
+from realm_tools.place_cell_lib.scale_balance import (          # noqa: E402
+    BETA_NONE, alpha_effective, parse_betas, reference_area, tag)
 
 # The clipped-away response, still drawn but faint. Blanking it would make
 # every alpha look like a clean field and hide the thing being measured:
@@ -126,16 +128,27 @@ def active_mask(maps, in_env, alpha):
     The clip is per cell, against that cell's own peak over the arena,
     because that is what the encoder does: `alpha * peak_response` is an
     absolute level for one cell and is not comparable between cells.
+
+    `alpha` is a scalar, or one value per cell when the scale-balanced
+    rule is in force -- see place_cell_lib/scale_balance.py. Everything
+    below is per cell either way, so the vector case needs no second
+    definition of "on", only a column instead of a number.
     """
     inside = maps[:, in_env]                       # (n_cells, n_in_env)
     peaks = inside.max(axis=1)[:, None]
+    a = np.asarray(alpha, dtype=np.float64)
+    if a.ndim:
+        if a.shape != (len(maps),):
+            raise ValueError(f'alpha has shape {a.shape}, expected a scalar '
+                             f'or one value per cell {(len(maps),)}')
+        a = a[:, None]
     # A cell with no response anywhere is on nowhere rather than on
     # everywhere, which is what 0 >= 0 would give. An infinite threshold
     # said that too, until alpha reached 0 and `0 * inf` became nan: the
     # comparison still answered False, but by accident and with a warning
     # on every frame. A mask says it on purpose.
     live = peaks > 0
-    return live & (inside >= alpha * np.where(live, peaks, 1.0))
+    return live & (inside >= a * np.where(live, peaks, 1.0))
 
 
 def coverage_map(maps, in_env, alpha):
@@ -155,7 +168,7 @@ def coverage_map(maps, in_env, alpha):
     return cover
 
 
-def arena_facts(maps, in_env, bin_area, alpha):
+def arena_facts(maps, in_env, bin_area, alpha, nominal=None):
     """What a clip at `alpha` does to the library as a whole.
 
     Counted over EVERY cell, not the handful the sprite shows, and over the
@@ -163,10 +176,16 @@ def arena_facts(maps, in_env, bin_area, alpha):
     which the observation would be all zeros. That is the constraint on how
     high alpha can go: a position with no cell above threshold is one the
     policy cannot tell from any other such position.
+
+    `nominal` is the population alpha this frame was asked for, recorded
+    when `alpha` is the per-cell vector the scale-balanced rule produces.
+    Without it the frame would report the alpha of whichever cell happened
+    to be first, and the sweep would be unreadable.
     """
     on = active_mask(maps, in_env, alpha)
     cover = on.sum(axis=0)
-    return dict(alpha=round(float(alpha), 4),
+    a = float(nominal if nominal is not None else np.mean(alpha))
+    return dict(alpha=round(a, 4),
                 cover_med=float(np.median(cover)),
                 cover_mean=round(float(cover.mean()), 2),
                 dead=round(float((cover == 0).mean()), 4),
@@ -337,6 +356,9 @@ def render_sprite(maps, G, bank, cells, out, alpha, tile_px, cols, gamma=0.5,
     Every alpha gets the same cells in the same slots, so the viewer swaps
     one image URL and the tile a cell sits in never moves. A sweep whose
     tiles shifted between frames would be unreadable as a sweep.
+
+    `alpha` is a scalar, or one value per DRAWN cell (`cells`, not the
+    whole library) under the scale-balanced rule.
     """
     rows = int(math.ceil(len(cells) / cols))
     dpi = 100.0
@@ -346,6 +368,10 @@ def render_sprite(maps, G, bank, cells, out, alpha, tile_px, cols, gamma=0.5,
     fig.subplots_adjust(left=0, right=1, bottom=0, top=1, wspace=0, hspace=0)
     by_cell = {c: g for c, g in bank.groupby('cell_index')}
     empty = bank.iloc[[]]
+    a = np.asarray(alpha, dtype=np.float64)
+    if a.ndim and a.shape != (len(cells),):
+        raise ValueError(f'alpha has shape {a.shape}, expected a scalar or '
+                         f'one value per drawn cell {(len(cells),)}')
     for ax in axes.ravel():
         ax.axis('off')
     drawn = {}
@@ -353,7 +379,8 @@ def render_sprite(maps, G, bank, cells, out, alpha, tile_px, cols, gamma=0.5,
         ax = axes[n // cols][n % cols]
         ax.axis('on')
         drawn[int(c)] = draw_clipped(
-            ax, maps[n], G, by_cell.get(int(c), empty), alpha,
+            ax, maps[n], G, by_cell.get(int(c), empty),
+            float(a[n] if a.ndim else a),
             gamma=gamma, fit_ellipse=fit_ellipse)
     fig.savefig(out, dpi=dpi, transparent=True)
     plt.close(fig)
@@ -378,6 +405,22 @@ def main():
     ap.add_argument('--bank', default=None)
     ap.add_argument('--alphas', default='0.05:0.50:0.05',
                     help='lo:hi:step or a comma list (default 0.05:0.50:0.05)')
+    ap.add_argument('--betas', default='0',
+                    help='comma list of scale-balance exponents (default 0, '
+                         'the rule the library has always used). Each one '
+                         'is a full pass over the alphas, so the output is '
+                         'an alpha x beta grid. See '
+                         'place_cell_lib/scale_balance.py; about 0.15 is '
+                         'where the scale bands flatten. The alpha grid '
+                         'does not need widening to match -- alpha_eff is '
+                         'computed per cell and masked against directly, '
+                         'never interpolated between frames')
+    ap.add_argument('--save-maps', action='store_true',
+                    help='also write <name>_response_maps.npz: every '
+                         'cell\u2019s response over the floor, float16. It '
+                         'is what the sweep is computed FROM, so with it '
+                         'any other clip rule can be tried without the '
+                         'dataset, the ensemble or a GPU')
     ap.add_argument('--per-scale', type=int, default=0,
                     help='cells drawn per scale band; 0, the default, draws '
                          'every cell in the library')
@@ -422,6 +465,7 @@ def main():
     os.makedirs(out_dir, exist_ok=True)
 
     alphas = parse_alphas(args.alphas)
+    betas = parse_betas(args.betas)
     cells = pick_cells(bank, args.per_scale,
                        want=(args.cells.split(',') if args.cells else None))
 
@@ -445,7 +489,7 @@ def main():
     bin_area = float(G['bin_m']) ** 2
     in_env = G['in_env']
     cols = args.cols or int(math.ceil(math.sqrt(len(cells))))
-    print(f'{len(cells)} cells, {len(alphas)} alphas, '
+    print(f'{len(cells)} cells, {len(alphas)} alphas x {len(betas)} betas, '
           f'{cols} x {int(math.ceil(len(cells)/cols))} tiles of '
           f'{args.tile_px} px' + ('   (DEMO, numbers fabricated)'
                                   if args.demo else ''), flush=True)
@@ -463,28 +507,73 @@ def main():
                            a_env=round(a_env, 2), a_eff=round(a_eff, 1),
                            spread=round(a_eff * LN2 / max(a_env, 1e-9), 1)))
 
+    # THE PIVOT, measured ONCE over the whole library and reused for every
+    # frame. Recomputing the median area_eff per frame would make the pivot
+    # move with beta, and a sweep whose origin slides is not a sweep of one
+    # variable. See place_cell_lib/scale_balance.py.
+    #
+    # TWO VECTORS, built explicitly rather than inferred from a length.
+    # `allmaps` is the whole library indexed by cell id, and `shown` is the
+    # drawn subset indexed by position in `cells` -- except under --demo,
+    # where allmaps IS shown and there is no library behind it. A single
+    # vector plus a length test got that wrong in exactly the demo case,
+    # where the two happen to be the same size and the indices are not.
+    if area_eff is not None:
+        a_eff_all = np.asarray(area_eff, dtype=np.float64)
+        a_eff_shown = a_eff_all[cells]
+    else:
+        a_eff_shown = np.array([s['a_eff'] for s in static], dtype=np.float64)
+        a_eff_all = a_eff_shown
+    ref = None
+    if betas != [BETA_NONE]:
+        # Under --demo the pivot is the median over the DRAWN cells' bank
+        # areas rather than over the library, because there is no library
+        # here. Everything demo mode prints is already labelled fabricated;
+        # this is one more of those numbers, not a new caveat.
+        ref = reference_area(a_eff_all)
+        print(f'scale balance: pivot area_eff = {ref:.2f} m2, betas '
+              f'{", ".join(f"{b:g}" for b in betas)}', flush=True)
+
     frames, rows, lobes_csv, covers = [], 0, [], []
-    for a in alphas:
-        tag = f'{int(round(a * 1000)):03d}'
-        sprite = f'{out_dir}/{name}_alpha{tag}_sprite.png'
-        rows, drawn = render_sprite(shown, G, bank, cells, sprite, a,
-                                    args.tile_px, cols, gamma=args.gamma,
-                                    fit_ellipse=args.fit_ellipse)
-        for c in cells:
-            for j, (cx, cy, a_ax, b_ax, th) in enumerate(drawn[int(c)]):
-                lobes_csv.append((round(a, 4), int(c), j, round(cx, 4),
-                                  round(cy, 4), round(a_ax, 4),
-                                  round(b_ax, 4), round(th, 5)))
-        covers.append(coverage_map(allmaps, in_env, a))
-        env = arena_facts(allmaps, in_env, bin_area, a)
-        cf = [clip_facts(shown[n], in_env, bin_area, a)
-              for n in range(len(cells))]
-        frames.append(dict(alpha=round(a, 4), sprite=os.path.basename(sprite),
-                           env=env, cells=cf))
-        print(f'  alpha {a:.2f}: {os.path.getsize(sprite)/1e6:5.1f} MB   '
-              f'median {env["cover_med"]:.0f} cells cover a point, '
-              f'{env["dead"]:.1%} of the floor has none, '
-              f'median field {env["area_med"]:.2f} m2', flush=True)
+    for b in betas:
+        for a in alphas:
+            # Per cell for the WHOLE library and again for the drawn subset:
+            # the coverage and the arena summary count every cell, the sprite
+            # draws `cells`, and handing either the other one's vector would
+            # silently clip the wrong cells at the wrong level.
+            ae_all = alpha_effective(a, a_eff_all, b, ref)
+            ae_shown = alpha_effective(a, a_eff_shown, b, ref)
+            stem = f'{name}_alpha{tag(a)}' + ('' if b == BETA_NONE
+                                              else f'_b{tag(b)}')
+            sprite = f'{out_dir}/{stem}_sprite.png'
+            rows, drawn = render_sprite(shown, G, bank, cells, sprite,
+                                        ae_shown, args.tile_px, cols,
+                                        gamma=args.gamma,
+                                        fit_ellipse=args.fit_ellipse)
+            for c in cells:
+                for j, (cx, cy, a_ax, b_ax, th) in enumerate(drawn[int(c)]):
+                    lobes_csv.append((round(a, 4), round(b, 4), int(c), j,
+                                      round(cx, 4), round(cy, 4),
+                                      round(a_ax, 4), round(b_ax, 4),
+                                      round(th, 5)))
+            covers.append(coverage_map(allmaps, in_env, ae_all))
+            env = arena_facts(allmaps, in_env, bin_area, ae_all, nominal=a)
+            cf = [clip_facts(shown[n], in_env, bin_area, float(ae_shown[n]))
+                  for n in range(len(cells))]
+            frames.append(dict(alpha=round(a, 4), beta=round(b, 4),
+                               sprite=os.path.basename(sprite),
+                               env=env, cells=cf,
+                               # What the clip actually was, per drawn cell.
+                               # At beta 0 it is alpha repeated; above it the
+                               # page has no other way to draw the bar each
+                               # cell had to clear.
+                               alpha_eff=[round(float(v), 5)
+                                          for v in ae_shown]))
+            print(f'  alpha {a:.2f} beta {b:.2f}: '
+                  f'{os.path.getsize(sprite)/1e6:5.1f} MB   '
+                  f'median {env["cover_med"]:.0f} cells cover a point, '
+                  f'{env["dead"]:.1%} of the floor has none, '
+                  f'median field {env["area_med"]:.2f} m2', flush=True)
 
     facts = dict(arena=args.arena + (' (DEMO)' if args.demo else ''),
                  name=name, n_loc=n_loc, demo=bool(args.demo),
@@ -492,7 +581,10 @@ def main():
                  # as the other kind of sweep.
                  ellipse=('fit' if args.fit_ellipse else 'clipped'),
                  n_cells=int(len(allmaps)), tile_px=args.tile_px,
-                 cols=cols, rows=rows, cells=static, frames=frames)
+                 cols=cols, rows=rows, cells=static, frames=frames,
+                 alphas=[round(float(v), 4) for v in alphas],
+                 betas=[round(float(v), 4) for v in betas],
+                 area_ref=(round(float(ref), 4) if ref is not None else None))
     out = f'{out_dir}/{name}_alpha_facts.json'
     with open(out, 'w') as fh:
         json.dump(facts, fh, separators=(',', ':'))
@@ -512,10 +604,10 @@ def main():
     # reader joins on cell_index and needs no other translation.
     lobes_path = f'{out_dir}/{name}_alpha_lobes.csv'
     pd.DataFrame(lobes_csv, columns=[
-        'alpha', 'cell_index', 'lobe_id', 'centroid_x', 'centroid_y',
+        'alpha', 'beta', 'cell_index', 'lobe_id', 'centroid_x', 'centroid_y',
         'semi_major_m', 'semi_minor_m', 'orientation_rad',
     ]).to_csv(lobes_path, index=False)
-    _nl = len(lobes_csv) / max(len(alphas), 1)
+    _nl = len(lobes_csv) / max(len(alphas) * len(betas), 1)
     print(f'  lobes -> {lobes_path}  ({len(lobes_csv)} rows, '
           f'{_nl:.0f} ellipses per alpha over {len(cells)} cells)', flush=True)
     # THE COVERAGE MAPS, one grid per alpha. Everything else this job
@@ -534,7 +626,13 @@ def main():
     occupied = G.get('occupied')
     np.savez_compressed(
         cov_path,
-        alphas=np.asarray(alphas, dtype=np.float32),
+        # One row per FRAME, in the order the grid was swept (beta outer,
+        # alpha inner), with the pair spelled out so a reader never has to
+        # reconstruct it from the shape.
+        alphas=np.asarray([fr['alpha'] for fr in frames], dtype=np.float32),
+        betas=np.asarray([fr['beta'] for fr in frames], dtype=np.float32),
+        alpha_grid=np.asarray(alphas, dtype=np.float32),
+        beta_grid=np.asarray(betas, dtype=np.float32),
         cover=np.stack(covers).astype(np.int16),
         in_env=in_env,
         occupied=(occupied if occupied is not None
@@ -546,12 +644,42 @@ def main():
         arena=np.str_(args.arena),
         name=np.str_(name))
     print(f'  coverage -> {cov_path}  '
-          f'({len(alphas)} x {in_env.shape[0]}x{in_env.shape[1]} grid, '
+          f'({len(frames)} x {in_env.shape[0]}x{in_env.shape[1]} grid, '
           f'{os.path.getsize(cov_path)/1e6:.1f} MB)', flush=True)
+
+    # THE RESPONSE MAPS THEMSELVES, which is the thing this job is
+    # expensive to produce and cheap to re-read. Everything the sweep
+    # writes -- the sprites, the coverage, the facts -- is one clip rule
+    # applied to these; the maps do not depend on alpha or on beta. Saving
+    # them means the next threshold rule is an afternoon on a laptop
+    # instead of a render, a readout and a cluster queue.
+    #
+    # Only the bins inside the arena, which is 34,357 of 46,225 on the
+    # r = 10 grid, and float16, whose three decimal digits are well past
+    # what a response measured off a 33,000-sample lattice resolves. That
+    # is 994 x 34,357 x 2 bytes = 68 MB before compression.
+    if args.save_maps:
+        maps_path = f'{out_dir}/{name}_response_maps.npz'
+        np.savez_compressed(
+            maps_path,
+            maps=allmaps[:, in_env].astype(np.float16),
+            peaks=allmaps[:, in_env].max(axis=1).astype(np.float32),
+            area_eff=np.asarray(a_eff_all, dtype=np.float32),
+            cell_index=np.arange(len(allmaps), dtype=np.int32),
+            in_env=in_env, occupied=(occupied if occupied is not None
+                                     else np.ones_like(in_env, dtype=bool)),
+            xc=np.asarray(G['xc'], dtype=np.float32),
+            yc=np.asarray(G['yc'], dtype=np.float32),
+            bin_m=np.float32(G['bin_m']),
+            n_loc=np.int32(n_loc),
+            arena=np.str_(args.arena), name=np.str_(name))
+        print(f'  maps -> {maps_path}  ({len(allmaps)} cells x '
+              f'{int(in_env.sum())} floor bins, '
+              f'{os.path.getsize(maps_path)/1e6:.0f} MB)', flush=True)
     total = sum(os.path.getsize(f'{out_dir}/{fr["sprite"]}') for fr in frames)
     print(f'  facts -> {out}', flush=True)
     print(f'  {len(frames)} sprites, {total/1e6:.0f} MB to copy', flush=True)
-    print(f'\ncopy {len(alphas)} sprites + the json, then build the page:\n'
+    print(f'\ncopy {len(frames)} sprites + the json, then build the page:\n'
           f'  python analysis/alpha_viewer.py --facts '
           f'<dir>/{name}_alpha_facts.json', flush=True)
     # The lobes travel separately: analysis/mask_state_figure.py looks for

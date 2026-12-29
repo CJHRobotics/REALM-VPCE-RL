@@ -34,6 +34,8 @@ from alpha_sweep import (active_mask, arena_facts, clip_facts,  # noqa: E402
                          coverage_map, draw_clipped, ellipses_from_mask,
                          parse_alphas, pick_cells)
 from realm_tools.place_cell_lib.rules import field_shape       # noqa: E402
+from realm_tools.place_cell_lib.scale_balance import (          # noqa: E402
+    BETA_NONE, alpha_effective, parse_betas, reference_area)
 
 BIN = 0.1
 SIGMA = 2.0
@@ -445,6 +447,145 @@ def test_a_silent_cell_adds_nothing_to_the_count():
     assert (live == with_dead).all(), 'a silent cell changed the count'
     assert (with_dead[in_env] == 0).any(), 'a silent cell filled the floor'
     return 'a cell with no response leaves every bin count untouched'
+
+
+# ------------------------------------------------- the scale-balance knob
+
+def test_beta_zero_is_exactly_the_old_rule():
+    """The control arm. If this drifts, every beta comparison is unanchored."""
+    A = np.array([0.3, 6.5, 70.0, 0.0])
+    for alpha in (0.0, 0.05, 0.25, 0.5):
+        got = alpha_effective(alpha, A, BETA_NONE)
+        assert got.shape == A.shape and np.allclose(got, alpha), (alpha, got)
+    return 'beta 0 gives every cell the population alpha, untouched'
+
+
+def test_the_pivot_cell_never_moves():
+    """A cell at the median area_eff keeps its threshold at every beta.
+
+    That is what makes beta a balance rather than a slide: without it,
+    raising beta would quietly change the overall sparsity too and the
+    sweep would confound two things.
+    """
+    A = np.array([0.3, 1.0, 6.5, 20.0, 70.0])
+    ref = reference_area(A)
+    assert ref == 6.5, ref
+    pivot = int(np.argmin(np.abs(A - ref)))
+    for beta in (0.0, 0.15, 0.5, 1.0):
+        got = alpha_effective(0.3, A, beta, ref)
+        assert abs(got[pivot] - 0.3) < 1e-12, (beta, got[pivot])
+    return 'the median cell holds its threshold at every beta'
+
+
+def test_beta_lowers_the_bar_for_small_cells_and_raises_it_for_large():
+    A = np.array([0.5, 6.5, 70.0])
+    base = alpha_effective(0.3, A, 0.0)
+    got = alpha_effective(0.3, A, 0.3)
+    assert got[0] < base[0], 'the small cell did not get an easier bar'
+    assert got[2] > base[2], 'the large cell did not get a harder bar'
+    # ... and monotonically in beta, which is what makes it a slider.
+    prev = None
+    for beta in (0.0, 0.1, 0.2, 0.4, 0.8):
+        v = alpha_effective(0.3, A, beta)
+        if prev is not None:
+            assert v[0] < prev[0] and v[2] > prev[2], (beta, v)
+        prev = v
+    return 'small cells fall and large cells rise, monotonically in beta'
+
+
+def test_beta_one_is_a_threshold_on_the_mean():
+    """The claim the mechanism rests on, as arithmetic.
+
+    mean_i = peak_i * A_i / floor, so at beta 1 the rule
+    `raw >= alpha_eff_i * peak_i` must be one constant times mean_i --
+    scaling every cell to a common target rate and applying one shared
+    level. If this fails the module's biological argument is wrong.
+    """
+    rng = np.random.default_rng(0)
+    A = rng.uniform(0.2, 80.0, size=40)
+    peak = rng.uniform(0.1, 0.9, size=40)
+    floor = 288.4
+    ae = alpha_effective(0.3, A, 1.0)
+    thresh = ae * peak                       # the absolute level per cell
+    mean = peak * A / floor                  # what the cell averages
+    k = thresh / mean
+    assert np.allclose(k, k[0]), f'not one constant: spread {k.ptp():.3e}'
+    return f'beta 1 is one level ({k[0]:.1f}) times each cell\u2019s own mean'
+
+
+def test_a_silent_cell_keeps_the_population_alpha():
+    """area_eff 0 has no ratio to raise, and 0**beta would be 0 -- which
+    would hand a cell with no response a threshold of zero and switch it
+    on everywhere, which is the 0 >= 0 trap in a new costume."""
+    A = np.array([0.0, 6.5, 70.0])
+    got = alpha_effective(0.4, A, 0.5)
+    assert got[0] == 0.4, got
+    return 'a cell with no measured response is left at the population alpha'
+
+
+def test_alpha_eff_never_reaches_one():
+    """alpha_eff >= 1 silences a cell at its own peak, which the facts
+    downstream would read as a cell with no field rather than one switched
+    off. Clamped, so a large beta degrades instead of lying."""
+    A = np.array([6.5, 1e6])
+    got = alpha_effective(0.9, A, 2.0)
+    assert (got < 1.0).all(), got
+    assert got[1] > 0.99, got
+    return 'a runaway alpha_eff is clamped just below 1'
+
+
+def test_betas_parse_and_default_to_the_old_rule():
+    assert parse_betas('0') == [0.0]
+    assert parse_betas('0,0.15,0.3') == [0.0, 0.15, 0.3]
+    assert parse_betas(None) == [BETA_NONE] == [0.0]
+    return 'the default beta list is the rule the library has always used'
+
+
+def test_the_counts_take_a_vector_alpha():
+    """active_mask and coverage_map must accept one level per cell.
+
+    The same two cells, clipped at one alpha each: giving the small cell
+    a lower bar has to light more of the floor than the scalar rule did,
+    and giving the large one a higher bar has to light less.
+    """
+    small, in_env = gaussian(cx=-4.0, cy=0.0, sigma=0.8)
+    large, _ = gaussian(cx=4.0, cy=0.0, sigma=3.0)
+    maps = np.stack([small, large])
+    flat = active_mask(maps, in_env, 0.3).sum(axis=1)
+    tilted = active_mask(maps, in_env, np.array([0.15, 0.45])).sum(axis=1)
+    assert tilted[0] > flat[0], (flat, tilted)
+    assert tilted[1] < flat[1], (flat, tilted)
+    cov = coverage_map(maps, in_env, np.array([0.15, 0.45]))
+    assert cov.shape == in_env.shape
+    assert cov[in_env].sum() == tilted.sum(), 'the map and the mask disagree'
+    return 'a per-cell alpha reaches both the mask and the per-bin count'
+
+
+def test_a_wrong_length_alpha_is_refused():
+    """Silently broadcasting the wrong vector would clip the wrong cells."""
+    m, in_env = gaussian()
+    for bad in (np.array([0.1, 0.2]), np.array([0.1, 0.2, 0.3])):
+        try:
+            active_mask(np.stack([m]), in_env, bad)
+        except ValueError as exc:
+            assert 'per cell' in str(exc), str(exc)
+            continue
+        raise AssertionError(f'alpha of length {len(bad)} was accepted '
+                             f'for 1 cell')
+    return 'an alpha vector that is not one per cell is refused'
+
+
+def test_the_summary_records_the_population_alpha():
+    """Under a vector clip the frame still has to say which alpha it IS.
+
+    Without it the sweep would label each frame with some cell's private
+    threshold and the slider would be meaningless.
+    """
+    m, in_env = gaussian()
+    f = arena_facts(np.stack([m, m]), in_env, BIN ** 2,
+                    np.array([0.1, 0.9]), nominal=0.3)
+    assert f['alpha'] == 0.3, f
+    return 'the frame is labelled with the alpha asked for, not a cell\u2019s'
 
 
 def main():

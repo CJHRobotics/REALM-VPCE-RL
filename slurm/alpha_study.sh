@@ -17,8 +17,28 @@
 # Anything after the arena goes to analysis/study_positions.py.
 #
 #   REALM_LIB      place-cell library  (<arena>_visual_eff15)
-#   REALM_ALPHAS   the sweep           (0:0.50:0.05 -- eleven, from zero)
+#   REALM_ALPHAS   the alpha sweep     (0:0.50:0.05 -- eleven, from zero)
+#   REALM_BETAS    the scale balance   (0,0.15,0.30)
 #   REALM_FORCE=1  re-render datasets that already exist
+#
+# TWO AXES NOW. alpha is the clip as a fraction of a cell's own peak, as
+# before. beta levels that clip across place-field SCALES: each cell is
+# cut at alpha * (its own area_eff / the library median) ** beta, so a
+# small-scale cell gets a lower bar and a large one a higher bar, and a
+# cell at the median never moves. beta 0 is exactly the old rule, which is
+# why it is the first column of every grid -- it is the control arm.
+# See realm_tools/place_cell_lib/scale_balance.py for why beta 1 is
+# synaptic scaling onto a firing-rate set point and why about 0.15 is
+# where the scale bands flatten.
+#
+# THE ALPHA RANGE DOES NOT NEED WIDENING FOR THIS, which is worth saying
+# because it looks as though it should. Under a positive beta a coarse
+# cell's effective alpha is pushed well above the nominal one -- past 1.0
+# for the largest, where it is clamped -- but the sweep COMPUTES that
+# level and masks against it directly. Nothing is interpolated between
+# frames, so there is no grid to run off the end of. Eleven alphas x three
+# betas is 33 frames, and every frame is the same response maps under a
+# different threshold, so the readout is still one pass.
 #
 # TWO POPULATIONS over one set of positions, and only one of them is a fit.
 # The renders do not care who reads them -- collect_data writes the camera
@@ -89,6 +109,7 @@ mkdir -p slurm/logs data/vpce/collect_data data/vpce/alpha_study \
 
 LIB="${REALM_LIB:-${ARENA}_visual_eff15}"
 ALPHAS="${REALM_ALPHAS:-0:0.50:0.05}"
+BETAS="${REALM_BETAS:-0,0.15,0.30}"
 ENS="data/vpce/place_fields/${LIB}.h5"
 STUDY="data/vpce/alpha_study"
 SINGULARITY=/apps/singularity/bin/singularity
@@ -133,6 +154,7 @@ echo "Job     : ${SLURM_JOB_ID:-local}   node $(hostname)"
 echo "Arena   : $ARENA"
 echo "Library : $ENS"
 echo "Alphas  : $ALPHAS"
+echo "Betas   : $BETAS"
 echo "Render  : ${REALM_RENDER}${VGL[0]:+   (${VGL[*]})}"
 echo "GPU     : $(nvidia-smi -L 2>/dev/null | head -1 || echo 'none reported')"
 echo "Image   : $SIF"
@@ -214,7 +236,7 @@ for entry in "${LIBS[@]}"; do
         --env LP_NUM_THREADS="$LP_NUM_THREADS" "$SIF" "$PYTHON_BIN" \
         analysis/alpha_sweep.py --arena "$ARENA" --ensemble "$ens" \
             --dataset "data/vpce/collect_data/${ARENA}_heldout.h5" \
-            --alphas "$ALPHAS"
+            --alphas "$ALPHAS" --betas "$BETAS" --save-maps
 
     echo; echo "--- response along the routes: $stem ---"
     "$SINGULARITY" exec "${BINDS[@]+"${BINDS[@]}"}" "${GPU_ARGS[@]+"${GPU_ARGS[@]}"}" \
@@ -260,6 +282,12 @@ echo
 echo "--- fetch it ---"
 echo "  scp -r 'gaivi:$REPO_DIR/analysis/figures/alpha_sweep' analysis/figures/"
 echo "  scp -r 'gaivi:$REPO_DIR/$STUDY' data/vpce/"
+echo
+echo "  Smaller, if the place-cell sprites are already down and only the"
+echo "  thresholds changed: the response maps are everything the sweep is"
+echo "  computed FROM, so any new clip rule can be tried from them alone."
+echo "    scp 'gaivi:$REPO_DIR/analysis/figures/alpha_sweep/${SWEPT_LIB}_response_maps.npz' \\"
+echo "        analysis/figures/alpha_sweep/"
 echo "  then open analysis/figures/alpha_sweep/alpha_study.html"
 echo "  (the sprites are the bulk of that copy; the page needs them)"
 echo "===================================================================="

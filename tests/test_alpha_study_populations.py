@@ -153,11 +153,15 @@ def test_the_heldout_sweep_wins_over_the_fit_s_own():
             pc_coverage(swept, stem, g, n_cells=n)
         old, A.REPO = A.REPO, tmp
         try:
-            got, _ = A.build_place_cells(Args(), swept)
+            got, _, pairs = A.build_place_cells(Args(), swept)
         finally:
             A.REPO = old
         assert got['lib'] == f'{ARENA}_visual_eff15_heldout', got['lib']
         assert got['n_cells'] == 5, got['n_cells']
+        # One beta column from a sweep that predates the knob, and the
+        # pairs line up with the frames the facts carry.
+        assert got['betas'] == [0.0], got['betas']
+        assert pairs == [(a, 0.0) for a in ALPHAS], pairs
     return 'the held-out sweep is preferred over the fit\u2019s own'
 
 

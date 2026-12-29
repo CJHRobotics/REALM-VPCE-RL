@@ -104,6 +104,7 @@ from realm_tools.place_cell_lib.field_plots import draw_env     # noqa: E402
 from realm_tools.robot_lib.navigation_tools import (            # noqa: E402
     ACTION_LABELS, ACTION_LABELS_LONG, COMPASS_GRID_3X3, COMPASS_ORDER,
     N_ACTIONS)
+from realm_tools.place_cell_lib.scale_balance import tag as btag  # noqa: E402
 from realm_tools.rl_lib.path_plots import env_from_xml          # noqa: E402
 from realm_tools.simulation_lib.arena_paths import arena_xml    # noqa: E402
 
@@ -180,7 +181,7 @@ def arena_env(arena):
     return env_from_xml(root), root
 
 
-def cover_payload(cover, in_env, occupied, xc, yc, bin_m, alphas, arena,
+def cover_payload(cover, in_env, occupied, xc, yc, bin_m, frames, arena,
                   out_dir, stem, n_cells):
     """Panels and per-alpha statistics for one count stack.
 
@@ -203,12 +204,13 @@ def cover_payload(cover, in_env, occupied, xc, yc, bin_m, alphas, arena,
     norm = matplotlib.colors.Normalize(vmin=1, vmax=top)
 
     panels, stats = [], []
-    for k, al in enumerate(alphas):
+    for k, (al, be) in enumerate(frames):
         cov = cover[k].astype(np.int32)
         med, dead, _ = panel_facts(cov, in_env, occupied)
         vals = cov[in_env & occupied]
         n_dead = int((vals == 0).sum())
-        name = f'{stem}_alpha{int(round(float(al) * 1000)):03d}_floor.png'
+        name = (f'{stem}_alpha{btag(al)}'
+                + ('' if be == 0 else f'_b{btag(be)}') + '_floor.png')
         out = f'{out_dir}/{name}'
         fig = plt.figure(figsize=(4.4, 4.4), dpi=100)
         ax = fig.add_axes([0, 0, 1, 1])
@@ -223,7 +225,8 @@ def cover_payload(cover, in_env, occupied, xc, yc, bin_m, alphas, arena,
         fig.savefig(out, dpi=100, facecolor='white')
         plt.close(fig)
         panels.append(name)
-        stats.append(dict(alpha=round(float(al), 4), med=int(med),
+        stats.append(dict(alpha=round(float(al), 4),
+                          beta=round(float(be), 4), med=int(med),
                           mean=round(float(vals.mean()), 1),
                           mx=int(vals.max()), dead_bins=n_dead,
                           dead_m2=round(n_dead * bin_area, 2),
@@ -340,7 +343,7 @@ def compass_key(ax, alpha, mode, label):
                 clip_on=True)
 
 
-def build_boundary_cells(args, swept, alphas, pc_cover):
+def build_boundary_cells(args, swept, alphas, pc_cover, pairs=None):
     """The boundary-cell payload: montages, floor panels, and the path rows.
 
     None when the sweep has not been run. That is not an error -- the page
@@ -378,6 +381,11 @@ def build_boundary_cells(args, swept, alphas, pc_cover):
                     f'meaningless. Re-run boundary_cell_sweep.py over the '
                     f'same --dataset alpha_sweep.py was given.')
 
+    # Without an explicit grid this is a single beta column, which is what
+    # a place-cell sweep from before the knob is.
+    if pairs is None:
+        pairs = [(float(a), 0.0) for a in alphas]
+
     reds, mtime = {}, os.path.getmtime(npz_path)
     for ri, red in enumerate(reducers):
         maps = d['maps'][ri]
@@ -400,14 +408,25 @@ def build_boundary_cells(args, swept, alphas, pc_cover):
         print(f'  {red}: floor panels')
         cov = np.stack([coverage_map(maps, in_env, float(al))
                         for al in alphas])
-        own = cover_payload(cov, in_env, occupied, xc, yc, bin_m, alphas,
+        own = cover_payload(cov, in_env, occupied, xc, yc, bin_m,
+                            [(a, 0.0) for a in alphas],
                             args.arena, swept, f'{args.arena}_bvc_{red}',
                             n_cells)
         comb = None
         if pc_cover is not None:
+            # BETA IS A PLACE-CELL KNOB AND DOES NOT TOUCH THESE CELLS.
+            # A boundary cell has no scale to balance -- all eight are one
+            # size -- so its own count is the same in every beta column,
+            # and the combined panel pairs each place-cell frame with the
+            # boundary-cell frame at the SAME alpha. Indexing it by the
+            # flat frame number instead would pair alpha 0.5 beta 0.15
+            # with whatever the eleventh boundary frame happened to be.
+            by_alpha = {round(float(a), 6): k for k, a in enumerate(alphas)}
+            rows = [cov[by_alpha[round(float(a), 6)]] for a, _ in pairs]
             comb = cover_payload(
-                cov.astype(np.int32) + pc_cover['cover'].astype(np.int32),
-                in_env, occupied, xc, yc, bin_m, alphas, args.arena, swept,
+                np.stack(rows).astype(np.int32)
+                + pc_cover['cover'].astype(np.int32),
+                in_env, occupied, xc, yc, bin_m, pairs, args.arena, swept,
                 f'{args.arena}_both_{red}',
                 n_cells + int(pc_cover['n_cells']))
 
@@ -542,9 +561,21 @@ def build_place_cells(args, swept):
 
     with open(f'{swept}/{lib}_alpha_facts.json') as fh:
         facts = json.load(fh)
-    alphas = [fr['alpha'] for fr in facts['frames']]
+    # FRAMES ARE A GRID NOW, swept beta-outer alpha-inner, and flattened.
+    # A sweep from before the beta knob has neither key and no 'beta' on
+    # its frames, so both default to the single column it actually is --
+    # the page has to keep building from an older run.
+    pairs = [(fr['alpha'], fr.get('beta', 0.0)) for fr in facts['frames']]
+    alphas = facts.get('alphas') or sorted({a for a, _ in pairs})
+    betas = facts.get('betas') or sorted({b for _, b in pairs})
+    if len(pairs) != len(alphas) * len(betas):
+        raise SystemExit(
+            f'{lib} has {len(pairs)} frames for {len(alphas)} alphas x '
+            f'{len(betas)} betas. The sweep was interrupted, or two runs '
+            f'wrote into one facts file; re-run alpha_sweep.py.')
     print(f'place cells \u2014 {lib}: {facts["n_cells"]} cells, '
-          f'alphas {alphas[0]:g}..{alphas[-1]:g}')
+          f'alphas {alphas[0]:g}..{alphas[-1]:g}, betas '
+          + ', '.join(f'{b:g}' for b in betas))
 
     print('  binary sheets from the sprites\u2019 own clip mask')
     binaries = []
@@ -559,19 +590,28 @@ def build_place_cells(args, swept):
 
     print('  floor panels')
     cov = np.load(f'{swept}/{lib}_alpha_coverage.npz', allow_pickle=False)
+    if len(cov['cover']) != len(pairs):
+        raise SystemExit(
+            f'{lib} has {len(cov["cover"])} coverage frames against '
+            f'{len(pairs)} in the facts. They are from different runs; the '
+            f'floor view would be labelled with the wrong alpha.')
     pay = cover_payload(cov['cover'], cov['in_env'], cov['occupied'],
-                        cov['xc'], cov['yc'], float(cov['bin_m']), alphas,
+                        cov['xc'], cov['yc'], float(cov['bin_m']), pairs,
                         args.arena, swept, f'{lib}_pc',
                         int(cov['n_cells']))
     return dict(
-        alphas=alphas, lib=lib, n_cells=facts['n_cells'],
+        alphas=alphas, betas=betas, lib=lib, n_cells=facts['n_cells'],
+        # The pivot the sweep balanced about. The path view recomputes
+        # alpha_eff in the browser from it and each cell's own a_eff, so
+        # it must be the sweep's number and never a fresh median.
+        area_ref=facts.get('area_ref'),
         grid=dict(cols=facts['cols'], rows=facts['rows'],
                   tile=facts['tile_px'],
                   cells=[c['cell'] for c in facts['cells']],
                   static=facts['cells'],
                   activity=[fr['sprite'] for fr in facts['frames']],
                   binary=binaries),
-        cover=pay, paths=place_cell_paths(args, lib)), cov
+        cover=pay, paths=place_cell_paths(args, lib)), cov, pairs
 
 
 # -------------------------------------------------------------------- cli
@@ -603,9 +643,9 @@ def main():
     args = ap.parse_args()
 
     swept = f'{REPO}/analysis/figures/alpha_sweep'
-    pc, pc_cov = build_place_cells(args, swept)
-    alphas = pc['alphas']
-    bvc = build_boundary_cells(args, swept, alphas, pc_cov)
+    pc, pc_cov, pairs = build_place_cells(args, swept)
+    alphas, betas = pc['alphas'], pc['betas']
+    bvc = build_boundary_cells(args, swept, alphas, pc_cov, pairs)
 
     xml_path = arena_xml(args.arena, REPO)
     if not os.path.isabs(xml_path):
@@ -622,8 +662,8 @@ def main():
             env['planned'] = json.load(fh)['routes']
 
     out = args.out or f'{swept}/alpha_study.html'
-    data = dict(arena=args.arena, alphas=alphas, demo=bool(args.demo),
-                pc=pc, bvc=bvc, env=env,
+    data = dict(arena=args.arena, alphas=alphas, betas=betas,
+                demo=bool(args.demo), pc=pc, bvc=bvc, env=env,
                 tints=dict(pc=PC_TINT, pc_dim=PC_DIM,
                            bvc=BVC_TINT, bvc_dim=BVC_DIM),
                 compass=list(COMPASS_ORDER))
@@ -634,6 +674,7 @@ def main():
     print(f'\n  -> {out}  ({os.path.getsize(out)/1e6:.1f} MB, sprites and '
           f'panels alongside)')
     print(f'     place cells    {pc["n_cells"]:4d} cells  {pc["lib"]}'
+          + f'  {len(alphas)}\u00d7{len(betas)} frames'
           + ('' if pc['paths'] else '   (no path view)'))
     if bvc is None:
         print('     boundary cells   -- not swept. Produce them with\n'
@@ -663,8 +704,11 @@ TEMPLATE = r"""<!DOCTYPE html>
  button { cursor:pointer; } button:hover { border-color:#00e5ff; }
  .tab.on { background:#00e5ff22; border-color:#00e5ff; color:#fff; }
  #a { width:230px; padding:0; }
- #av { color:#00e5ff; font-weight:600; font-variant-numeric:tabular-nums;
-       min-width:3em; display:inline-block; }
+ #av, #bv { color:#00e5ff; font-weight:600;
+       font-variant-numeric:tabular-nums; min-width:3em;
+       display:inline-block; }
+ #bv { color:#9ad67a; }
+ #b { accent-color:#9ad67a; }
  #demo { color:#ffb86b; font-size:12px; }
  .view { display:none; } .view.on { display:block; }
  #grid { display:grid; gap:5px; padding:12px;
@@ -724,6 +768,11 @@ TEMPLATE = r"""<!DOCTYPE html>
         <button class="tab" data-v="p">path</button></span>
   <span><label>&alpha;</label> <input id="a" type="range" min="0" max="0"
         step="1"> <span id="av"></span></span>
+  <span id="bwrap"><label title="scale balance: each cell is clipped at
+        alpha times (its own area_eff / the library median) to the power
+        beta. 0 is one alpha for every cell.">&beta;</label>
+        <input id="b" type="range" min="0" max="0" step="1"
+        style="width:110px"> <span id="bv"></span></span>
   <span id="gonly"><label>population</label>
     <select id="pop">
       <option value="pc">place cells</option>
@@ -757,8 +806,25 @@ TEMPLATE = r"""<!DOCTYPE html>
 <script>
 const D = __DATA__;
 const PC = D.pc, BVC = D.bvc, EN = D.env, TINT = D.tints, CMP = D.compass;
-let ai = D.alphas.length - 1, mode = 'activity', view = 'g',
+let ai = D.alphas.length - 1, bi = 0, mode = 'activity', view = 'g',
     pop = 'pc', red = BVC ? BVC.reducers[0] : null, ri = 0, wi = 0;
+
+// The place-cell sweep is a GRID, flattened beta-outer alpha-inner, and
+// everything it wrote -- sprites, binary sheets, floor panels, per-cell
+// facts -- is indexed by that one number. The boundary cells have no beta
+// to sweep (all eight cells are one size), so they stay on `ai`.
+const NA = D.alphas.length, NB = D.betas.length;
+const fi = () => bi * NA + ai;
+const beta = () => D.betas[bi];
+
+// alpha_eff for one cell, from the pivot the SWEEP balanced about. A fresh
+// median taken in the browser would drift from the thresholds the sprites
+// were actually drawn with, and the two views would disagree silently.
+function alphaEff(aEff) {
+  const b = beta(), ref = PC.area_ref;
+  if (!b || !ref || !(aEff > 0)) return D.alphas[ai];
+  return Math.min(0.999999, D.alphas[ai] * Math.pow(aEff / ref, b));
+}
 
 // cell id -> slot in the place-cell sheet.
 PC.tileOf = {};
@@ -766,8 +832,8 @@ PC.grid.cells.forEach((c, i) => { PC.tileOf[c] = i; });
 const R = () => BVC.reds[red];           // the selected wedge reduction
 
 function sheetUrl() {
-  return 'url("' + (mode === 'binary' ? PC.grid.binary : PC.grid.activity)[ai]
-       + '")';
+  return 'url("'
+       + (mode === 'binary' ? PC.grid.binary : PC.grid.activity)[fi()] + '")';
 }
 function sheetSize() {
   return (PC.grid.cols * 100) + '% ' + (PC.grid.rows * 100) + '%';
@@ -809,7 +875,8 @@ function drawCells() {
   gw.style.display = pop === 'pc' ? '' : 'none';
   bw.style.display = pop === 'pc' ? 'none' : '';
   if (pop === 'pc') { bw.innerHTML = ''; return; }
-  const al = D.alphas[ai], f = R().facts[ai], w = +document.getElementById('zoom').value;
+  const al = D.alphas[ai], f = R().facts[ai],
+        w = +document.getElementById('zoom').value;
   const rows = CMP.map(c => {
     const g = f[c];
     return '<tr><td class="k">' + BVC.labels[c] + '<span style="color:#6a6a6a">'
@@ -860,8 +927,8 @@ function arenaSVG(w, pts, here) {
 
 // ------------------------------------------------------------ floor view
 
-function covBlock(tint, label, note, sub, cov, extra) {
-  const s = cov.stats[ai];
+function covBlock(tint, label, note, sub, cov, extra, k) {
+  const j = (k === undefined ? ai : k), s = cov.stats[j];
   const rows = [
     ['median cells', s.med], ['mean cells', s.mean],
     ['most at a point', s.mx],
@@ -872,7 +939,7 @@ function covBlock(tint, label, note, sub, cov, extra) {
     '<tr><td class="k">' + r[0] + '</td><td class="v">' + r[1]
     + '</td></tr>').join('');
   return '<div class="covpop">' + head(tint, label, cov.n_cells, note, sub)
-    + '<img src="' + cov.panels[ai] + '" alt=""><table>' + rows
+    + '<img src="' + cov.panels[j] + '" alt=""><table>' + rows
     + '</table></div>';
 }
 
@@ -885,13 +952,14 @@ function drawCover() {
   let h = covBlock(TINT.pc, 'place cells', PC_NOTE,
                    'up to ' + PC.cover.top + ' at a point', PC.cover,
                    [['sampled floor', PC.cover.sampled_m2 + ' m&sup2;'],
-                    ['never sampled', PC.cover.unsampled_m2 + ' m&sup2;']]);
+                    ['never sampled', PC.cover.unsampled_m2 + ' m&sup2;']],
+                   fi());
   if (BVC) {
     h += covBlock(TINT.bvc, 'boundary cells', bvcNote(),
                   'up to ' + R().cover.top + ' of 8', R().cover);
     if (R().both) {
-      const pcs = PC.cover.stats[ai], bs = R().cover.stats[ai],
-            cs = R().both.stats[ai];
+      const pcs = PC.cover.stats[fi()], bs = R().cover.stats[ai],
+            cs = R().both.stats[fi()];
       const rescued = pcs.dead_m2 - cs.dead_m2;
       h += covBlock('#9ad67a', 'both populations',
                     'place cells + boundary cells, counted together',
@@ -903,7 +971,7 @@ function drawCover() {
                      ['<span style="color:#9ad67a">rescued by the boundary '
                       + 'cells</span>',
                       '<span style="color:#9ad67a">' + rescued.toFixed(2)
-                      + ' m&sup2;</span>']]);
+                      + ' m&sup2;</span>']], fi());
     }
   } else {
     h += '<div class="nodata">No boundary cells swept, so no combined '
@@ -925,9 +993,33 @@ function stateAt(P, r, w) {              // this payload's row here, or null
   return P.states[rt.states[Math.min(w, rt.states.length - 1)]] || null;
 }
 
+// WHAT IS PLOTTED, and why it changes with beta. At beta 0 the bar is the
+// cell's response as a share of its own peak and the clip is one line at
+// alpha -- that is what makes the alpha sweep free. Under the scale
+// balance each cell has its OWN bar to clear, alpha_eff_i, and sixty
+// separate ticks would be unreadable. So the bar is divided by the same
+// factor the threshold is multiplied by,
+//
+//     margin_i = share_i / (area_eff_i / pivot) ** beta
+//
+// which puts every cell back on one axis with the clip at alpha again.
+// Equivalent, readable, and it reorders the bars -- which is the point:
+// the small cells that were buried move up.
 function barsSVG(s, al, W, H) {
-  const L = 46, Rm = 10, T = 10, B = 26, n = s.cells.length;
-  const bw = (W - L - Rm) / n, hi = Math.max(1.02, s.share[0] * 1.08);
+  const L = 46, Rm = 10, T = 10, B = 26;
+  const b = beta(), ref = PC.area_ref;
+  let idx = s.cells.map((c, i) => i);
+  let val = s.share.slice();
+  if (b && ref) {
+    val = s.cells.map((c, i) => {
+      const slot = PC.tileOf[c];
+      const ae = slot === undefined ? ref : PC.grid.static[slot].a_eff;
+      return s.share[i] / Math.pow((ae > 0 ? ae : ref) / ref, b);
+    });
+    idx.sort((p, q) => val[q] - val[p]);
+  }
+  const n = idx.length;
+  const bw = (W - L - Rm) / n, hi = Math.max(1.02, val[idx[0]] * 1.08);
   const y = v => T + (H - T - B) * (1 - v / hi);
   let g = '';
   for (let t = 0; t <= 4; t++) {
@@ -936,17 +1028,20 @@ function barsSVG(s, al, W, H) {
       + '" y2="' + y(v) + '"/><text class="ax" x="' + (L - 5) + '" y="'
       + (y(v) + 3) + '" text-anchor="end">' + v.toFixed(2) + '</text>';
   }
-  for (let i = 0; i < n; i++)
-    g += '<rect x="' + (L + i * bw) + '" y="' + y(s.share[i]) + '" width="'
-      + Math.max(1, bw - 1) + '" height="' + Math.max(0, y(0) - y(s.share[i]))
-      + '" fill="' + (s.share[i] >= al ? TINT.pc : TINT.pc_dim)
+  for (let k = 0; k < n; k++) {
+    const i = idx[k], v = val[i];
+    g += '<rect x="' + (L + k * bw) + '" y="' + y(v) + '" width="'
+      + Math.max(1, bw - 1) + '" height="' + Math.max(0, y(0) - y(v))
+      + '" fill="' + (v >= al ? TINT.pc : TINT.pc_dim)
       + '" data-i="' + i + '"/>';
+  }
   g += '<line class="thr" x1="' + L + '" x2="' + (W - Rm) + '" y1="' + y(al)
     + '" y2="' + y(al) + '"/><text x="' + (W - Rm - 3) + '" y="' + (y(al) - 5)
     + '" text-anchor="end" fill="#ff8a76" font-size="11" font-weight="600">'
     + 'the clip, &alpha; = ' + al.toFixed(2) + '</text>';
-  g += '<text class="ax" x="' + L + '" y="' + (H - 8)
-    + '">strongest cell</text><text class="ax" x="' + (W - Rm) + '" y="'
+  g += '<text class="ax" x="' + L + '" y="' + (H - 8) + '">strongest cell'
+    + (b ? ' (by the \u03b2-adjusted margin)' : '')
+    + '</text><text class="ax" x="' + (W - Rm) + '" y="'
     + (H - 8) + '" text-anchor="end">' + n + 'th</text>';
   return '<svg width="' + W + '" height="' + H + '">' + g + '</svg>';
 }
@@ -1058,7 +1153,12 @@ function drawPath() {
   const ps = stateAt(PC.paths, ri, wi), bs = stateAt(BVC && BVC.paths, ri, wi);
   let tally = '';
   if (ps) {
-    const over = ps.share.filter(v => v >= al).length;
+    const over = ps.cells.filter((c, i) => {
+      const slot = PC.tileOf[c], ref = PC.area_ref;
+      const ae = (slot === undefined || !ref) ? null
+                 : PC.grid.static[slot].a_eff;
+      return ps.raw[i] >= alphaEff(ae) * ps.peak[i];
+    }).length;
     tally += '<div style="margin-top:7px"><span style="color:'
       + (over ? TINT.pc : '#ff8a76') + ';font-size:19px;font-weight:600">'
       + over + '</span> of ' + PC.n_cells + ' place cells clear the clip'
@@ -1081,9 +1181,20 @@ function drawPath() {
     + (hs ? hs.x + ', ' + hs.y : '?') + ')' + tally + '</div>';
 
   const W = Math.max(440, Math.min(1100, window.innerWidth - 380));
-  let h = '<div style="color:#9a9a9a;margin-bottom:8px">Place-cell response '
-    + 'as a share of each cell\u2019s own peak &mdash; the clip is the line '
-    + 'at &alpha;. The bars do not move with &alpha;; only the line does.'
+  let h = '<div style="color:#9a9a9a;margin-bottom:8px">'
+    + (beta()
+       ? 'Place-cell response as a share of its own peak, divided by '
+         + '(its area_eff / ' + PC.area_ref.toFixed(1) + ' m\u00b2)'
+         + '<sup>' + beta().toFixed(2) + '</sup> &mdash; so every cell is '
+         + 'back on one axis and the clip is still the single line at '
+         + '&alpha;. Re-sorted by that margin, which is what &beta; is for: '
+         + 'the small-scale cells buried at &beta; = 0 move up. Sorted '
+         + 'inside the stored top ' + (ps ? ps.cells.length : 60)
+         + ', which was chosen at &beta; = 0, so cells &beta; would lift in '
+         + 'from outside are not here.'
+       : 'Place-cell response as a share of each cell\u2019s own peak '
+         + '&mdash; the clip is the line at &alpha;. The bars do not move '
+         + 'with &alpha;; only the line does.')
     + '</div>'
     + head(TINT.pc, 'place cells', PC.n_cells, PC_NOTE, 'strongest first')
     + (ps ? barsSVG(ps, al, W, 232)
@@ -1111,6 +1222,8 @@ function drawPath() {
     r.onmousemove = e => {
       const s = stateAt(PC.paths, ri, wi);
       const i = +r.dataset.i, c = s.cells[i], slot = PC.tileOf[c];
+      const ae = slot === undefined ? null : PC.grid.static[slot].a_eff;
+      const aeff = alphaEff(ae);
       place(tip, e);
       // The hover map is a tile of the SAME sheet the cells view draws, at
       // this alpha and in this mode: no second copy of the picture, and it
@@ -1125,8 +1238,13 @@ function drawPath() {
         + '\nresponse   ' + s.raw[i].toFixed(5)
         + '\nits peak   ' + s.peak[i].toFixed(5)
         + '\nshare      ' + s.share[i].toFixed(3)
-        + '\nclip here  ' + (al * s.peak[i]).toFixed(5)
-        + '\n           ' + (s.share[i] >= al ? 'ON' : 'off');
+        + (beta() ? '\narea_eff   ' + (ae == null ? '?' : ae.toFixed(1))
+                    + ' m2  (pivot ' + PC.area_ref.toFixed(1) + ')'
+                  + '\nits alpha  ' + aeff.toFixed(3) + '   (\u03b2 = '
+                    + beta().toFixed(2) + ')'
+                  : '')
+        + '\nclip here  ' + (aeff * s.peak[i]).toFixed(5)
+        + '\n           ' + (s.share[i] >= aeff ? 'ON' : 'off');
     };
     r.onmouseleave = () => { tip.style.display = 'none'; };
   });
@@ -1157,6 +1275,10 @@ function place(tip, e) {
 
 function draw() {
   document.getElementById('av').textContent = D.alphas[ai].toFixed(2);
+  document.getElementById('bv').textContent = beta().toFixed(2);
+  // One beta is not a sweep; hide the control rather than show a slider
+  // that cannot move.
+  document.getElementById('bwrap').style.display = NB > 1 ? '' : 'none';
   document.getElementById('hd').textContent = D.arena + '  \u00b7  '
     + PC.n_cells + ' PC' + (BVC ? ' + ' + BVC.n_cells + ' BVC' : '');
   document.documentElement.style.setProperty('--sheet', sheetUrl());
@@ -1168,7 +1290,14 @@ function draw() {
   if (view === 'g') drawCells();
   if (view === 'c') drawCover();
   if (view === 'p') drawPath();
-  document.getElementById('ft').textContent =
+  const bnote = NB > 1 && beta()
+    ? '  \u03b2 = ' + beta().toFixed(2) + ': each cell is clipped at '
+      + '\u03b1 \u00d7 (its own area_eff / ' + PC.area_ref.toFixed(1)
+      + ' m\u00b2)^\u03b2, so a small-scale cell gets a lower bar and a '
+      + 'large one a higher bar. A cell at the pivot never moves.'
+    : (NB > 1 ? '  \u03b2 = 0: one \u03b1 for every cell, the rule the '
+                + 'library has always used.' : '');
+  document.getElementById('ft').textContent = (
     view === 'g' ? (pop === 'pc'
       ? 'Each tile is one place cell. The ellipse is refitted to what the '
         + 'clip at this alpha leaves, in both modes.'
@@ -1182,7 +1311,7 @@ function draw() {
       + 'analytic ones are not commensurate counts.'
     : 'Both populations at the same waypoint. Hover a bar for the cell '
       + 'behind it; place-cell bars also show that cell\u2019s own map at '
-      + 'this alpha.';
+      + 'this alpha.') + bnote;
 }
 
 document.querySelectorAll('.tab').forEach(b => {
@@ -1200,8 +1329,11 @@ document.querySelectorAll('.tab').forEach(b => {
   };
 });
 const sl = document.getElementById('a');
-sl.max = String(D.alphas.length - 1); sl.value = String(ai);
+sl.max = String(NA - 1); sl.value = String(ai);
 sl.oninput = e => { ai = +e.target.value; draw(); };
+const bsl = document.getElementById('b');
+bsl.max = String(NB - 1); bsl.value = String(bi);
+bsl.oninput = e => { bi = +e.target.value; draw(); };
 document.getElementById('mode').onchange = e => { mode = e.target.value; draw(); };
 document.getElementById('zoom').oninput = e => {
   document.documentElement.style.setProperty('--tile', e.target.value + 'px');
@@ -1231,8 +1363,10 @@ document.onkeydown = e => {
   if (e.key === 'PageDown') { deckNav(1); e.preventDefault(); return; }
   if (e.key === 'PageUp') { deckNav(-1); e.preventDefault(); return; }
   if (e.target && e.target.tagName === 'INPUT') return;
-  if (e.key === 'ArrowRight' && ai < D.alphas.length - 1) { ai++; sl.value = ai; draw(); }
+  if (e.key === 'ArrowRight' && ai < NA - 1) { ai++; sl.value = ai; draw(); }
   else if (e.key === 'ArrowLeft' && ai > 0) { ai--; sl.value = ai; draw(); }
+  else if (e.key === 'ArrowUp' && bi < NB - 1) { bi++; bsl.value = bi; draw(); }
+  else if (e.key === 'ArrowDown' && bi > 0) { bi--; bsl.value = bi; draw(); }
 };
 window.onresize = () => { if (view === 'p') draw(); };
 buildGrid(); draw();
